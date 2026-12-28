@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import time
 from collections import deque
 from pathlib import Path
 
@@ -82,6 +83,8 @@ def make_env(
     meta_save_dir: Path | None,
 ):
     def _init():
+        if rank > 0:
+            time.sleep(rank * 2.0)
         meta_save_path = (meta_save_dir / f"meta_worker_{rank}.json") if (auto_gacha and meta_save_dir) else None
         env = PokeRogueEnv(
             starters=starters,
