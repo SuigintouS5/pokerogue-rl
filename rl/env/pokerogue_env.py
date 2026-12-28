@@ -23,9 +23,9 @@ OBS_SHAPES = {
     "phase": 5,
     "player_active": 80,
     "enemy_active": 128,
-    "player_moves": 44,
-    "party": 138,
-    "shop": 60,
+    "player_moves": 52,
+    "party": 156,
+    "shop": 144,
     "learn_move": 10,
     "global": 16,
 }

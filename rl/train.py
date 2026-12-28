@@ -11,7 +11,7 @@ import numpy as np
 from sb3_contrib import MaskablePPO
 from stable_baselines3.common.callbacks import BaseCallback, CheckpointCallback
 from stable_baselines3.common.monitor import Monitor
-from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
+from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecNormalize
 
 from env import DEFAULT_STARTERS, PokeRogueEnv
 
@@ -103,6 +103,13 @@ def make_env(
     return _init
 
 
+def linear_schedule(initial_lr: float, min_lr_ratio: float = 0.15):
+    def _schedule(progress_remaining: float) -> float:
+        return initial_lr * (min_lr_ratio + (1.0 - min_lr_ratio) * progress_remaining)
+
+    return _schedule
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Train MaskablePPO on PokéRogue")
     parser.add_argument("--timesteps", type=int, default=100_000, help="Total training timesteps")
@@ -118,8 +125,8 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--n-steps", type=int, default=512, help="Rollout steps per env per update")
     parser.add_argument("--batch-size", type=int, default=128, help="Minibatch size")
-    parser.add_argument("--lr", type=float, default=3e-4, help="Learning rate")
-    parser.add_argument("--ent-coef", type=float, default=0.03, help="Entropy coefficient for exploration")
+    parser.add_argument("--lr", type=float, default=3e-4, help="Initial learning rate (decays linearly to 15%)")
+    parser.add_argument("--ent-coef", type=float, default=0.015, help="Entropy coefficient for exploration")
     parser.add_argument("--device", type=str, default="auto", help="PyTorch device (auto, cpu, cuda)")
     parser.add_argument("--save-dir", type=str, default="rl/checkpoints", help="Checkpoint output directory")
     parser.add_argument("--log-dir", type=str, default="rl/logs", help="TensorBoard log directory")
@@ -159,7 +166,10 @@ def main() -> None:
         )
         for i in range(args.n_envs)
     ]
-    vec_env = SubprocVecEnv(env_fns) if args.n_envs > 1 else DummyVecEnv(env_fns)
+    base_vec_env = SubprocVecEnv(env_fns) if args.n_envs > 1 else DummyVecEnv(env_fns)
+    # Normalize rewards (keeps observations raw so serve.py needs no VecNormalize wrapper)
+    vec_env = VecNormalize(base_vec_env, norm_obs=False, norm_reward=True, clip_reward=10.0)
+    lr_sched = linear_schedule(args.lr)
 
     try:
         if args.resume:
@@ -169,14 +179,14 @@ def main() -> None:
                 env=vec_env,
                 device=args.device,
                 tensorboard_log=str(log_dir),
-                custom_objects={"ent_coef": args.ent_coef, "learning_rate": args.lr},
+                custom_objects={"ent_coef": args.ent_coef, "learning_rate": lr_sched},
             )
             model.ent_coef = args.ent_coef
         else:
             model = MaskablePPO(
                 "MultiInputPolicy",
                 vec_env,
-                learning_rate=args.lr,
+                learning_rate=lr_sched,
                 n_steps=args.n_steps,
                 batch_size=args.batch_size,
                 gamma=0.99,

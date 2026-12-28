@@ -20,9 +20,9 @@ export const OBS_SHAPES = {
   phase: 5,
   player_active: 2 * 40, // 80
   enemy_active: 2 * 64, // 128
-  player_moves: 4 * 11, // 44
-  party: 6 * 23, // 138
-  shop: 12 * 5, // 60
+  player_moves: 4 * 13, // 52 (v2: +est_dmg_e0, +est_dmg_e1)
+  party: 6 * 26, // 156 (v2: +best_off_eff, +worst_def_eff, +needs_revive)
+  shop: 12 * 12, // 144 (v2: rich 12-feature item categorization)
   learn_move: 10,
   global: 16,
 } as const;

@@ -27,7 +27,7 @@ import {
   runAutoGacha,
   snapshotMetaProgression,
 } from "./auto-gacha";
-import { ACTION_COUNT, type RlRequest, type RlResetRequest, type RlStepResponse } from "./protocol";
+import { ACTION_COUNT, ACTION_RANGES, type RlRequest, type RlResetRequest, type RlStepResponse } from "./protocol";
 import { type DecisionContext, encodeState } from "./state-encoder";
 
 const DECISION_PHASES = new Set([
@@ -98,12 +98,41 @@ class HeadlessPokeRogueSession {
     };
   }
 
-  private computeStepReward(curr: RewardSnapshot, terminated: boolean, won: boolean, truncated: boolean): number {
+  private computeStepReward(
+    curr: RewardSnapshot,
+    terminated: boolean,
+    won: boolean,
+    truncated: boolean,
+    prevPhaseName: string,
+    action: number,
+  ): number {
     if (!this.prevSnap) {
       return 0;
     }
     const prev = this.prevSnap;
-    let reward = -0.02; // small step penalty to discourage stalling / switch loops
+    let reward = -0.02; // small step penalty to discourage stalling
+
+    // Penalize voluntary mid-battle switching in CommandPhase to eliminate aimless switch loops
+    // (forced switches in SwitchPhase after a faint are NOT penalized)
+    if (
+      prevPhaseName === "CommandPhase" &&
+      action >= ACTION_RANGES.SWITCH_START &&
+      action < ACTION_RANGES.BALL_T0_START
+    ) {
+      reward -= 0.15;
+    }
+
+    // Reward healing & reviving teammates in Shop / Reward phase
+    if (prevPhaseName === "SelectModifierPhase") {
+      const hpHealed = Math.max(0, curr.playerHpSum - prev.playerHpSum);
+      const revived = Math.max(0, curr.playerAlive - prev.playerAlive);
+      if (hpHealed > 0) {
+        reward += 0.4 * hpHealed;
+      }
+      if (revived > 0) {
+        reward += 1.0 * revived;
+      }
+    }
 
     if (curr.wave > prev.wave) {
       const wavesCleared = curr.wave - prev.wave;
@@ -624,7 +653,7 @@ class HeadlessPokeRogueSession {
     this.episodeDone = terminated || truncated;
 
     const currSnap = this.takeSnapshot();
-    const reward = this.computeStepReward(currSnap, terminated, won, truncated);
+    const reward = this.computeStepReward(currSnap, terminated, won, truncated, currentPhaseName, action);
     this.prevSnap = currSnap;
     this.lastWave = currSnap.wave;
 

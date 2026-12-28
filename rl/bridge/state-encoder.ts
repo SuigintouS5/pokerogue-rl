@@ -104,6 +104,87 @@ function encodePermanentStats(mon: Pokemon | undefined): number[] {
   ];
 }
 
+function estimateDamageRatio(
+  attacker: Pokemon | undefined,
+  move: { power?: number; category: MoveCategory; type: PokemonType } | undefined,
+  defender: Pokemon | undefined,
+  stab: number,
+  eff: number,
+): number {
+  if (!attacker || !defender || !move || defender.isFainted() || move.category === MoveCategory.STATUS) {
+    return 0;
+  }
+  const power = move.power ?? 0;
+  if (power <= 0 || eff <= 0) {
+    return 0;
+  }
+  const level = attacker.level ?? 5;
+  const isPhys = move.category === MoveCategory.PHYSICAL;
+  const atk = Math.max(1, attacker.stats?.[isPhys ? Stat.ATK : Stat.SPATK] ?? 10);
+  const def = Math.max(1, defender.stats?.[isPhys ? Stat.DEF : Stat.SPDEF] ?? 10);
+  const baseDmg = (((2 * level) / 5 + 2) * power * (atk / def)) / 50 + 2;
+  const totalDmg = baseDmg * (stab ? 1.5 : 1.0) * eff;
+  const defHp = Math.max(1, defender.hp || defender.getMaxHp?.() || 1);
+  // Ratio >= 1.0 indicates likely OHKO on remaining HP
+  return clamp(totalDmg / defHp, 0, 2);
+}
+
+function encodeShopItemFeatures(
+  opt: { type?: any; cost?: number } | undefined,
+  isReward: boolean,
+  money: number,
+): number[] {
+  // 12 floats: [present, is_reward, affordable, cost_norm, is_heal, is_revive, is_pp, is_ball, is_exp_candy, is_damage_buff, is_vitamin_berry, tier_norm]
+  if (!opt?.type) {
+    return new Array<number>(12).fill(0);
+  }
+  const cost = isReward ? 0 : (opt.cost ?? 0);
+  const affordable = isReward || money >= cost ? 1 : 0;
+  const costNorm = isReward ? 0 : clamp(Math.log1p(Math.max(0, cost)) / 15, 0, 1);
+  const name = String(opt.type.name ?? "").toLowerCase();
+  const group = String(opt.type.group ?? "").toLowerCase();
+
+  const isRevive = name.includes("revive") || name.includes("sacred ash") ? 1 : 0;
+  const isHeal =
+    !isRevive && (name.includes("potion") || name.includes("full restore") || name.includes("full heal") || name.includes("medicine"))
+      ? 1
+      : 0;
+  const isPp = name.includes("ether") || name.includes("elixir") || name.includes("pp ") ? 1 : 0;
+  const isBall = name.includes("ball") || group.includes("ball") ? 1 : 0;
+  const isExpCandy =
+    name.includes("rare candy") || name.includes("rarer candy") || name.includes("exp") || name.includes("lucky egg") || name.includes("golden egg")
+      ? 1
+      : 0;
+  const isVitaminBerry =
+    name.includes("berry") ||
+    name.includes("protein") ||
+    name.includes("calcium") ||
+    name.includes("carbos") ||
+    name.includes("iron") ||
+    name.includes("zinc") ||
+    name.includes("hp up")
+      ? 1
+      : 0;
+  const isDamageBuff =
+    !isRevive && !isHeal && !isPp && !isBall && !isExpCandy && !isVitaminBerry ? 1 : 0;
+  const tierNorm = clamp(((opt.type.tier as number | undefined) ?? 0) / 5, 0, 1);
+
+  return [
+    1,
+    isReward ? 1 : 0,
+    affordable,
+    costNorm,
+    isHeal,
+    isRevive,
+    isPp,
+    isBall,
+    isExpCandy,
+    isDamageBuff,
+    isVitaminBerry,
+    tierNorm,
+  ];
+}
+
 function encodePlayerActiveSlot(mon: PlayerPokemon | undefined, isActing: boolean): number[] {
   // 40 floats: present(1), hp%(1), level(1), types(18), stages(7), status(6), stats(6) -> wait: 1+1+1+18+7+6+6 = 40!
   if (!mon || mon.isFainted()) {
@@ -209,7 +290,7 @@ export function encodeState(scene: BattleScene, ctx: DecisionContext): EncodedSt
     ...encodeEnemyActiveSlot(enemy1, actingMon),
   ];
 
-  // 3. Player moves (4 * 11 = 44)
+  // 3. Player moves (4 * 13 = 52)
   const movesVec: number[] = [];
   const actingMoves = actingMon?.getMoveset?.() ?? [];
   const actingTypes = actingMon?.getTypes?.() ?? [];
@@ -218,7 +299,7 @@ export function encodeState(scene: BattleScene, ctx: DecisionContext): EncodedSt
     const pm = actingMoves[i];
     const move = pm?.getMove?.();
     if (!pm || !move) {
-      movesVec.push(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+      movesVec.push(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
       continue;
     }
     let isUsable = false;
@@ -233,6 +314,8 @@ export function encodeState(scene: BattleScene, ctx: DecisionContext): EncodedSt
     const stab = actingTypes.includes(move.type) ? 1 : 0;
     const eff0 = move.category === MoveCategory.STATUS ? 0 : computeEffectiveness(move.type, enemy0);
     const eff1 = move.category === MoveCategory.STATUS ? 0 : computeEffectiveness(move.type, enemy1);
+    const estDmg0 = estimateDamageRatio(actingMon, move, enemy0, stab, eff0);
+    const estDmg1 = estimateDamageRatio(actingMon, move, enemy1, stab, eff1);
     movesVec.push(
       1,
       isUsable ? 1 : 0,
@@ -245,20 +328,44 @@ export function encodeState(scene: BattleScene, ctx: DecisionContext): EncodedSt
       stab,
       clamp(eff0 / 4, 0, 1),
       clamp(eff1 / 4, 0, 1),
+      estDmg0,
+      estDmg1,
     );
   }
 
-  // 4. Party (6 * 23 = 138)
+  // 4. Party (6 * 26 = 156): base 23 + [best_off_eff, worst_def_eff, needs_revive]
   const partyVec: number[] = [];
+  const enemy0Moves = enemy0?.getMoveset?.() ?? [];
   for (let i = 0; i < 6; i++) {
     const mon = party[i];
     if (!mon) {
-      partyVec.push(...new Array<number>(23).fill(0));
+      partyVec.push(...new Array<number>(26).fill(0));
       continue;
     }
     const maxHp = Math.max(1, mon.getMaxHp?.() ?? mon.stats?.[Stat.HP] ?? 1);
     const alive = !mon.isFainted();
     const onField = mon.isOnField?.() ? 1 : 0;
+
+    // Tactical matchup score against active enemy0
+    let bestOffEff = 0;
+    if (alive && enemy0 && !enemy0.isFainted()) {
+      for (const pm of mon.getMoveset?.() ?? []) {
+        const mv = pm?.getMove?.();
+        if (mv && mv.category !== MoveCategory.STATUS && (mv.power ?? 0) > 0) {
+          bestOffEff = Math.max(bestOffEff, computeEffectiveness(mv.type, enemy0));
+        }
+      }
+    }
+    let worstDefEff = 0;
+    if (alive && enemy0 && !enemy0.isFainted()) {
+      for (const epm of enemy0Moves) {
+        const emv = epm?.getMove?.();
+        if (emv && emv.category !== MoveCategory.STATUS && (emv.power ?? 0) > 0) {
+          worstDefEff = Math.max(worstDefEff, computeEffectiveness(emv.type, mon));
+        }
+      }
+    }
+
     partyVec.push(
       1,
       alive ? 1 : 0,
@@ -266,10 +373,13 @@ export function encodeState(scene: BattleScene, ctx: DecisionContext): EncodedSt
       clamp(mon.hp / maxHp, 0, 1),
       clamp((mon.level ?? 1) / 200, 0, 1.5),
       ...encodeTypes(mon),
+      clamp(bestOffEff / 4, 0, 1),
+      clamp(worstDefEff / 4, 0, 1),
+      alive ? 0 : 1,
     );
   }
 
-  // 5. Shop & reward items (12 * 5 = 60)
+  // 5. Shop & reward items (12 * 12 = 144)
   const shopVec: number[] = [];
   const rewards = ctx.rewardOptions ?? [];
   const shopOpts =
@@ -280,26 +390,10 @@ export function encodeState(scene: BattleScene, ctx: DecisionContext): EncodedSt
   const money = scene.money ?? 0;
 
   for (let i = 0; i < 6; i++) {
-    const opt = rewards[i];
-    if (!opt?.type) {
-      shopVec.push(0, 0, 0, 0, 0);
-    } else {
-      const name = String(opt.type.name ?? "").toLowerCase();
-      const isHeal = name.includes("potion") || name.includes("revive") || name.includes("ether") ? 1 : 0;
-      shopVec.push(1, 1, 1, 0, isHeal);
-    }
+    shopVec.push(...encodeShopItemFeatures(rewards[i], true, money));
   }
   for (let i = 0; i < 6; i++) {
-    const opt = shopOpts[i];
-    if (!opt?.type) {
-      shopVec.push(0, 0, 0, 0, 0);
-    } else {
-      const cost = opt.cost ?? 0;
-      const affordable = money >= cost ? 1 : 0;
-      const name = String(opt.type.name ?? "").toLowerCase();
-      const isHeal = name.includes("potion") || name.includes("revive") || name.includes("ether") ? 1 : 0;
-      shopVec.push(1, 0, affordable, clamp(Math.log1p(Math.max(0, cost)) / 15, 0, 1), isHeal);
-    }
+    shopVec.push(...encodeShopItemFeatures(shopOpts[i], false, money));
   }
 
   // 6. Learn move (10)
