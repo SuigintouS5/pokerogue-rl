@@ -34,6 +34,7 @@ class WaveCurriculumCallback(BaseCallback):
         self.promote_win_rate = promote_win_rate
         self.recent_waves: deque[int] = deque(maxlen=window)
         self.recent_wins: deque[float] = deque(maxlen=window)
+        self.best_wave_ever = 1
 
     def _on_step(self) -> bool:
         infos = self.locals.get("infos", [])
@@ -51,10 +52,13 @@ class WaveCurriculumCallback(BaseCallback):
                 won = 1.0 if info.get("won", False) else 0.0
                 self.recent_waves.append(wave)
                 self.recent_wins.append(won)
+                if wave > self.best_wave_ever:
+                    self.best_wave_ever = wave
 
         if len(self.recent_waves) > 0:
             self.logger.record("pokerogue/mean_wave", float(np.mean(self.recent_waves)))
             self.logger.record("pokerogue/max_wave_reached", float(np.max(self.recent_waves)))
+            self.logger.record("pokerogue/best_wave_ever", float(self.best_wave_ever))
             self.logger.record("pokerogue/stage_win_rate", float(np.mean(self.recent_wins)))
             self.logger.record("pokerogue/curriculum_target", float(self.stages[self.stage_idx]))
 
@@ -159,8 +163,15 @@ def main() -> None:
 
     try:
         if args.resume:
-            print(f"Resuming MaskablePPO from {args.resume} ...")
-            model = MaskablePPO.load(args.resume, env=vec_env, device=args.device, tensorboard_log=str(log_dir))
+            print(f"Resuming MaskablePPO from {args.resume} (ent_coef={args.ent_coef}, lr={args.lr}) ...")
+            model = MaskablePPO.load(
+                args.resume,
+                env=vec_env,
+                device=args.device,
+                tensorboard_log=str(log_dir),
+                custom_objects={"ent_coef": args.ent_coef, "learning_rate": args.lr},
+            )
+            model.ent_coef = args.ent_coef
         else:
             model = MaskablePPO(
                 "MultiInputPolicy",
