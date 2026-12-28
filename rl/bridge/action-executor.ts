@@ -142,7 +142,8 @@ export function executeAction(scene: BattleScene, actionId: number): ActionExecu
       : -1;
 
     if (actionId === ACTION_RANGES.NO_SWITCH && !isModal) {
-      scene.ui.setMode(UiMode.MESSAGE).then(() => switchPhase.end());
+      scene.ui.setMode(UiMode.MESSAGE);
+      switchPhase.end();
       return { executed: true };
     }
 
@@ -154,7 +155,8 @@ export function executeAction(scene: BattleScene, actionId: number): ActionExecu
     if (slot >= battlerCount && slot < 6) {
       scene.phaseManager.unshiftNew("SwitchSummonPhase", switchType, fieldIndex, slot, doReturn);
     }
-    scene.ui.setMode(UiMode.MESSAGE).then(() => switchPhase.end());
+    scene.ui.setMode(UiMode.MESSAGE);
+    switchPhase.end();
     return { executed: true };
   }
 

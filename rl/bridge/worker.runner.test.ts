@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import { BattleScene } from "#app/battle-scene";
 import { getGameMode } from "#app/game-mode";
 import { settings } from "#app/global-settings-manager";
 import { BattleStyle } from "#enums/battle-style";
@@ -38,6 +39,7 @@ const DECISION_PHASES = new Set([
 ]);
 
 const DEFAULT_STARTERS = [SpeciesId.BULBASAUR, SpeciesId.CHARMANDER, SpeciesId.SQUIRTLE];
+const ORIGINAL_RAND_BATTLE_SEED_INT = BattleScene.prototype.randBattleSeedInt;
 const BOSS_WAVES = new Set([8, 10, 20, 25, 30, 40, 50, 55, 60, 70, 80, 90, 95, 100, 110, 120, 130, 140, 145, 150, 160, 170, 180, 190, 195, 200]);
 
 interface RewardSnapshot {
@@ -309,7 +311,8 @@ class HeadlessPokeRogueSession {
             ctx: { phaseName, fieldIndex: 0, battleSteps: this.battleSteps, maxWave: this.maxWave },
           };
         }
-        await Promise.resolve();
+        // Wait for any async ui.setMode(UiMode.MESSAGE).then(() => super.end()) callbacks to complete
+    await new Promise(r => setImmediate(r));
       }
 
       // Re-check current phase after starting
@@ -361,7 +364,8 @@ class HeadlessPokeRogueSession {
         if (activeName === "SelectModifierPhase") {
           if (scene.ui?.mode === UiMode.PARTY) {
             this.handleAuxiliaryUi();
-            await Promise.resolve();
+            // Wait for any async ui.setMode(UiMode.MESSAGE).then(() => super.end()) callbacks to complete
+    await new Promise(r => setImmediate(r));
             continue;
           }
           const rewardOptions = (activePhase as any).typeOptions ?? [];
@@ -490,6 +494,11 @@ class HeadlessPokeRogueSession {
     const startersIds = (req.starters?.length ? req.starters : DEFAULT_STARTERS) as [SpeciesId, ...SpeciesId[]];
 
     this.game = new GameManager(this.phaserGame, true);
+    // Restore real seeded battle RNG (GameManager stubs randBattleSeedInt to always return max roll)
+    BattleScene.prototype.randBattleSeedInt = ORIGINAL_RAND_BATTLE_SEED_INT;
+    // IMPORTANT: set scene.seed BEFORE creating starters so generateAndPopulateMoveset() populates all moves!
+    Phaser.Math.RND.sow([seedStr]);
+    this.game.scene.seed = seedStr;
     settings.general.battleStyle = BattleStyle.SWITCH;
 
     let eggsPulled = 0;
@@ -505,6 +514,7 @@ class HeadlessPokeRogueSession {
       await this.game.runToTitle();
       this.game.promptHandler.addToNextPrompt("TitlePhase", UiMode.TITLE, () => {
         this.game.scene.gameMode = getGameMode(GameModes.CLASSIC);
+        this.game.scene.seed = seedStr;
         const starters = buildStartersFromUnlockedPool(this.game.scene, startersIds, 10);
         const selectStarterPhase = new SelectStarterPhase();
         this.game.scene.phaseManager.pushNew("EncounterPhase", false);
@@ -607,7 +617,8 @@ class HeadlessPokeRogueSession {
         // ignore
       }
     }
-    await Promise.resolve();
+    // Wait for any async ui.setMode(UiMode.MESSAGE).then(() => super.end()) callbacks to complete
+    await new Promise(r => setImmediate(r));
 
     const { terminated, truncated, won, ctx } = await this.advanceToDecision();
     this.episodeDone = terminated || truncated;

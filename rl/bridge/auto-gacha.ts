@@ -338,9 +338,11 @@ export function buildStartersFromUnlockedPool(
     const dex = (dexData as any)[pick.speciesId];
     const ivs: number[] = Array.isArray(dex?.ivs) && dex.ivs.length === 6 ? [...dex.ivs] : [15, 15, 15, 15, 15, 15];
     const starterPokemon = scene.addPlayerPokemon(species, startingLevel, 0, 0, Gender.MALE, false, 0, ivs);
-    const baseMoves = starterPokemon.moveset
-      .map(m => m?.getMove?.()?.id)
-      .filter((m): m is MoveId => m !== undefined);
+    // In Classic mode, PlayerPokemon constructor leaves moveset = [] until generateAndPopulateMoveset() is called!
+    starterPokemon.generateAndPopulateMoveset();
+    const baseMoves = (starterPokemon.getMoveset?.() ?? starterPokemon.moveset ?? [])
+      .map(m => m?.moveId ?? m?.getMove?.()?.id)
+      .filter((m): m is MoveId => m !== undefined && m > 0);
 
     // Prepend unlocked Egg Moves (up to 4 total moves) so the agent benefits from gacha upgrades!
     const mergedMoves: MoveId[] = [];
@@ -360,7 +362,8 @@ export function buildStartersFromUnlockedPool(
       nature: starterPokemon.nature,
       ivs,
       female: false,
-      moveset: mergedMoves as StarterMoveset,
+      // Only pass moveset if non-empty; passing [] wipes out the Pokemon's default moveset!
+      moveset: mergedMoves.length > 0 ? (mergedMoves as StarterMoveset) : undefined,
       passive: Boolean(((starterData as any)[pick.speciesId]?.passiveAttr ?? 0) & PassiveAttr.ENABLED),
       pokerus: false,
       nickname: undefined,
