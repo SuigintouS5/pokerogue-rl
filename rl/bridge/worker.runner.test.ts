@@ -1,0 +1,678 @@
+import fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import { getGameMode } from "#app/game-mode";
+import { settings } from "#app/global-settings-manager";
+import { BattleStyle } from "#enums/battle-style";
+import { Button } from "#enums/buttons";
+import { GameModes } from "#enums/game-modes";
+import { PartyUiMode } from "#enums/party-ui-mode";
+import { SpeciesId } from "#enums/species-id";
+import { UiMode } from "#enums/ui-mode";
+import { getPlayerShopModifierTypeOptionsForWave } from "#modifiers/modifier-type";
+import { SelectStarterPhase } from "#phases/select-starter-phase";
+import { GameManager } from "#test/framework/game-manager";
+import { PromptHandler } from "#test/helpers/prompt-handler";
+import { generateStarters } from "#test/utils/game-manager-utils";
+import Phaser from "phaser";
+import { test, vi } from "vitest";
+import { executeAction } from "./action-executor";
+import {
+  buildStartersFromUnlockedPool,
+  countMetaStats,
+  type GachaMachineName,
+  type MetaProgressionSnapshot,
+  restoreMetaProgression,
+  runAutoGacha,
+  snapshotMetaProgression,
+} from "./auto-gacha";
+import { ACTION_COUNT, type RlRequest, type RlResetRequest, type RlStepResponse } from "./protocol";
+import { type DecisionContext, encodeState } from "./state-encoder";
+
+const DECISION_PHASES = new Set([
+  "CommandPhase",
+  "SwitchPhase",
+  "CheckSwitchPhase",
+  "SelectModifierPhase",
+  "LearnMovePhase",
+]);
+
+const DEFAULT_STARTERS = [SpeciesId.BULBASAUR, SpeciesId.CHARMANDER, SpeciesId.SQUIRTLE];
+const BOSS_WAVES = new Set([8, 10, 20, 25, 30, 40, 50, 55, 60, 70, 80, 90, 95, 100, 110, 120, 130, 140, 145, 150, 160, 170, 180, 190, 195, 200]);
+
+interface RewardSnapshot {
+  wave: number;
+  playerHpSum: number;
+  enemyHpSum: number;
+  playerAlive: number;
+  enemyAlive: number;
+  partyCount: number;
+}
+
+class HeadlessPokeRogueSession {
+  private phaserGame: Phaser.Game;
+  private game!: GameManager;
+  private maxWave = 20;
+  private maxBattleSteps = 60;
+  private battleSteps = 0;
+  private episodeSteps = 0;
+  private lastWave = 1;
+  private prevSnap: RewardSnapshot | null = null;
+  private episodeDone = false;
+  private initialized = false;
+  private autoGacha = false;
+  private gachaMachine: GachaMachineName = "move_up";
+  private metaSavePath: string | null = null;
+  private metaSnap: MetaProgressionSnapshot | null = null;
+
+  constructor() {
+    this.phaserGame = new Phaser.Game({ type: Phaser.HEADLESS });
+  }
+
+  private takeSnapshot(): RewardSnapshot {
+    const scene = this.game.scene;
+    const party = scene.getPlayerParty?.() ?? [];
+    const enemies = scene.getEnemyField?.() ?? [];
+    const playerHpSum = party.reduce((acc, p) => {
+      if (!p) return acc;
+      const maxHp = Math.max(1, p.getMaxHp?.() ?? 1);
+      return acc + Math.max(0, p.hp) / maxHp;
+    }, 0);
+    const enemyHpSum = enemies.reduce((acc, e) => {
+      if (!e) return acc;
+      const maxHp = Math.max(1, e.getMaxHp?.() ?? 1);
+      return acc + Math.max(0, e.hp) / maxHp;
+    }, 0);
+    return {
+      wave: scene.currentBattle?.waveIndex ?? 1,
+      playerHpSum,
+      enemyHpSum,
+      playerAlive: party.filter(p => p && !p.isFainted()).length,
+      enemyAlive: enemies.filter(e => e && !e.isFainted()).length,
+      partyCount: party.length,
+    };
+  }
+
+  private computeStepReward(curr: RewardSnapshot, terminated: boolean, won: boolean, truncated: boolean): number {
+    if (!this.prevSnap) {
+      return 0;
+    }
+    const prev = this.prevSnap;
+    let reward = -0.02; // small step penalty to discourage stalling / switch loops
+
+    if (curr.wave > prev.wave) {
+      const wavesCleared = curr.wave - prev.wave;
+      reward += 2.0 * wavesCleared;
+      if (BOSS_WAVES.has(prev.wave)) {
+        reward += 5.0;
+      }
+      this.battleSteps = 0;
+    } else {
+      // Within the same wave: dense HP & KO shaping
+      const enemyHpDelta = Math.max(0, prev.enemyHpSum - curr.enemyHpSum);
+      const playerHpDelta = Math.max(0, prev.playerHpSum - curr.playerHpSum);
+      reward += 0.5 * enemyHpDelta - 0.3 * playerHpDelta;
+
+      const enemyKos = Math.max(0, prev.enemyAlive - curr.enemyAlive);
+      const playerFaints = Math.max(0, prev.playerAlive - curr.playerAlive);
+      reward += 1.0 * enemyKos - 1.0 * playerFaints;
+    }
+
+    // Bonus for catching a new Pokemon when party was not full
+    if (curr.partyCount > prev.partyCount && prev.partyCount < 6) {
+      reward += 0.5;
+    }
+
+    if (won) {
+      reward += 50.0;
+    } else if (terminated) {
+      reward -= 10.0;
+    } else if (truncated) {
+      reward -= 2.0;
+    }
+
+    return reward;
+  }
+
+  /**
+   * Auto-resolve non-RL UI prompts (messages, item target selection, mystery encounters, evolution, biome select).
+   */
+  private handleAuxiliaryUi(): boolean {
+    const scene = this.game.scene;
+    const ui = scene.ui;
+    const phase = scene.phaseManager.getCurrentPhase();
+    if (!ui || !phase) {
+      return false;
+    }
+
+    const mode = ui.mode;
+    const phaseName = phase.phaseName;
+
+    // If a shop/reward item opened the PARTY selector (e.g. Potion, Revive, Rare Candy, Held Item),
+    // automatically pick the best eligible party member so the episode never stalls.
+    if (mode === UiMode.PARTY && phaseName === "SelectModifierPhase") {
+      const partyHandler = ui.handlers[UiMode.PARTY] as any;
+      const party = scene.getPlayerParty();
+      const filter = partyHandler?.pokemonFilter;
+      const partyUiMode = partyHandler?.partyUiMode;
+
+      let bestIdx = -1;
+      let bestScore = -Infinity;
+      for (let i = 0; i < party.length; i++) {
+        const mon = party[i];
+        if (!mon) continue;
+        if (typeof filter === "function" && filter(mon) !== null) continue;
+        const maxHp = Math.max(1, mon.getMaxHp?.() ?? 1);
+        const hpRatio = mon.hp / maxHp;
+        // Prefer fainted mons for revives, most injured for heals, otherwise lead mon
+        const score = mon.isFainted() ? 100 - i : (1 - hpRatio) * 10 - i * 0.1;
+        if (score > bestScore) {
+          bestScore = score;
+          bestIdx = i;
+        }
+      }
+
+      if (bestIdx >= 0 && typeof partyHandler?.selectCallback === "function") {
+        const cb = partyHandler.selectCallback;
+        partyHandler.selectCallback = null;
+        cb(bestIdx, 0);
+        return true;
+      }
+      if (partyUiMode !== PartyUiMode.FAINT_SWITCH) {
+        ui.processInput(Button.CANCEL);
+        return true;
+      }
+    }
+
+    // Target select phase fallback (if a move still triggered SelectTargetPhase)
+    if (mode === UiMode.TARGET_SELECT || phaseName === "SelectTargetPhase") {
+      ui.processInput(Button.ACTION);
+      return true;
+    }
+
+    // Mystery encounter / option select / biome select -> pick safe option 0
+    if (mode === UiMode.OPTION_SELECT || mode === UiMode.CONFIRM) {
+      if (!DECISION_PHASES.has(phaseName)) {
+        ui.processInput(Button.ACTION);
+        return true;
+      }
+    }
+
+    // Evolution / Egg hatching phases -> advance automatically
+    if (
+      phaseName === "EvolutionPhase" ||
+      phaseName === "EndEvolutionPhase" ||
+      phaseName === "EggHatchPhase" ||
+      phaseName === "EggLapsePhase" ||
+      phaseName === "EggSummaryPhase"
+    ) {
+      ui.processInput(Button.ACTION);
+      return false;
+    }
+
+    // Plain message prompt waiting for user press on non-decision phases (e.g. EncounterPhase)
+    if (mode === UiMode.MESSAGE && !DECISION_PHASES.has(phaseName)) {
+      ui.processInput(Button.ACTION);
+      return false; // yield 1 microtask/tick after pressing so guard doesn't spin synchronously
+    }
+
+    return false;
+  }
+
+  /**
+   * Advance Phaser/PhaseManager synchronously until we hit a Decision Phase, Game Over, or Wave target.
+   */
+  private async advanceToDecision(): Promise<{
+    terminated: boolean;
+    truncated: boolean;
+    won: boolean;
+    ctx: DecisionContext;
+  }> {
+    const scene = this.game.scene;
+    const pm = scene.phaseManager;
+    let guard = 0;
+    let samePhaseTicks = 0;
+    let lastPhaseObj: any = null;
+    const MAX_PHASE_TICKS = 2000;
+
+    while (guard < MAX_PHASE_TICKS) {
+      guard++;
+
+      const wave = scene.currentBattle?.waveIndex ?? 1;
+      if (wave > this.maxWave) {
+        return {
+          terminated: true,
+          truncated: false,
+          won: true,
+          ctx: { phaseName: "Victory", fieldIndex: 0, battleSteps: this.battleSteps, maxWave: this.maxWave },
+        };
+      }
+
+      const phase = pm.getCurrentPhase();
+      if (!phase) {
+        pm.shiftPhase();
+        continue;
+      }
+
+      if (phase === lastPhaseObj) {
+        samePhaseTicks++;
+      } else {
+        lastPhaseObj = phase;
+        samePhaseTicks = 0;
+      }
+
+      const phaseName = phase.phaseName;
+
+      if (phaseName === "GameOverPhase" || phaseName === "TitlePhase" || phaseName === "EndCardPhase") {
+        const won = phaseName === "EndCardPhase" || wave > this.maxWave;
+        return {
+          terminated: true,
+          truncated: false,
+          won,
+          ctx: { phaseName, fieldIndex: 0, battleSteps: this.battleSteps, maxWave: this.maxWave },
+        };
+      }
+
+      // Check if all player pokemon fainted and we're stuck
+      const party = scene.getPlayerParty?.() ?? [];
+      if (party.length > 0 && party.every(p => p.isFainted()) && phaseName === "CommandPhase") {
+        return {
+          terminated: true,
+          truncated: false,
+          won: false,
+          ctx: { phaseName: "GameOverPhase", fieldIndex: 0, battleSteps: this.battleSteps, maxWave: this.maxWave },
+        };
+      }
+
+      // Check if interceptor is idling (phase hasn't started yet)
+      const interceptorState = (this.game.phaseInterceptor as any).state as string;
+      if (interceptorState === "idling") {
+        // Start the current phase!
+        (this.game.phaseInterceptor as any).state = "running";
+        try {
+          phase.start();
+        } catch (err) {
+          console.error(`[RL Worker] Phase ${phaseName} error:`, err);
+          return {
+            terminated: true,
+            truncated: true,
+            won: false,
+            ctx: { phaseName, fieldIndex: 0, battleSteps: this.battleSteps, maxWave: this.maxWave },
+          };
+        }
+        await Promise.resolve();
+      }
+
+      // Re-check current phase after starting
+      const activePhase = pm.getCurrentPhase();
+      const activeState = (this.game.phaseInterceptor as any).state as string;
+      if (!activePhase || activeState === "idling") {
+        continue;
+      }
+
+      const activeName = activePhase.phaseName;
+      if (DECISION_PHASES.has(activeName)) {
+        if (activeName === "CommandPhase") {
+          const fieldIndex = (activePhase as any).getFieldIndex?.() ?? 0;
+          return {
+            terminated: false,
+            truncated: this.battleSteps >= this.maxBattleSteps,
+            won: false,
+            ctx: { phaseName: activeName, fieldIndex, battleSteps: this.battleSteps, maxWave: this.maxWave },
+          };
+        }
+
+        if (activeName === "SwitchPhase") {
+          const fieldIndex = (activePhase as any).fieldIndex ?? 0;
+          const isModalSwitch = Boolean((activePhase as any).isModal);
+          return {
+            terminated: false,
+            truncated: this.battleSteps >= this.maxBattleSteps,
+            won: false,
+            ctx: {
+              phaseName: activeName,
+              fieldIndex,
+              battleSteps: this.battleSteps,
+              maxWave: this.maxWave,
+              isModalSwitch,
+            },
+          };
+        }
+
+        if (activeName === "CheckSwitchPhase") {
+          const fieldIndex = (activePhase as any).fieldIndex ?? 0;
+          return {
+            terminated: false,
+            truncated: false,
+            won: false,
+            ctx: { phaseName: activeName, fieldIndex, battleSteps: this.battleSteps, maxWave: this.maxWave },
+          };
+        }
+
+        if (activeName === "SelectModifierPhase") {
+          if (scene.ui?.mode === UiMode.PARTY) {
+            this.handleAuxiliaryUi();
+            await Promise.resolve();
+            continue;
+          }
+          const rewardOptions = (activePhase as any).typeOptions ?? [];
+          const shopOptions = scene.currentBattle
+            ? getPlayerShopModifierTypeOptionsForWave(scene.currentBattle.waveIndex, scene.getWaveMoneyAmount?.(1) ?? 0)
+            : [];
+          const rerollCost =
+            typeof (activePhase as any).getRerollCost === "function"
+              ? (activePhase as any).getRerollCost(scene.lockModifierTiers)
+              : -1;
+          return {
+            terminated: false,
+            truncated: false,
+            won: false,
+            ctx: {
+              phaseName: activeName,
+              fieldIndex: 0,
+              battleSteps: this.battleSteps,
+              maxWave: this.maxWave,
+              rewardOptions,
+              shopOptions,
+              rerollCost,
+            },
+          };
+        }
+
+        if (activeName === "LearnMovePhase") {
+          const moveId = (activePhase as any).moveId as number;
+          const pokemon = (activePhase as any).getPokemon?.();
+          return {
+            terminated: false,
+            truncated: false,
+            won: false,
+            ctx: {
+              phaseName: activeName,
+              fieldIndex: 0,
+              battleSteps: this.battleSteps,
+              maxWave: this.maxWave,
+              learnMoveId: moveId,
+              learnMovePokemon: pokemon,
+            },
+          };
+        }
+      }
+
+      // Otherwise, try resolving any auxiliary UI prompt holding up a non-decision phase
+      let handled = false;
+      try {
+        handled = this.handleAuxiliaryUi();
+      } catch {
+        handled = false;
+      }
+      if (!handled) {
+        if (samePhaseTicks >= 15) {
+          // Force-dismiss any unhandled prompt or end stalled non-decision phase
+          try {
+            scene.ui?.processInput(Button.ACTION);
+          } catch {
+            // ignore UI mode mismatch
+          }
+          if (samePhaseTicks >= 25) {
+            try {
+              activePhase.end();
+            } catch {
+              return {
+                terminated: false,
+                truncated: true,
+                won: false,
+                ctx: { phaseName: activeName, fieldIndex: 0, battleSteps: this.battleSteps, maxWave: this.maxWave },
+              };
+            }
+            samePhaseTicks = 0;
+          }
+        }
+        await new Promise(r => setImmediate(r));
+      }
+    }
+
+    // Guard exceeded -> truncate episode cleanly
+    return {
+      terminated: false,
+      truncated: true,
+      won: false,
+      ctx: { phaseName: "Timeout", fieldIndex: 0, battleSteps: this.battleSteps, maxWave: this.maxWave },
+    };
+  }
+
+  public async reset(req: RlResetRequest): Promise<RlStepResponse> {
+    this.maxWave = req.max_wave ?? 20;
+    this.maxBattleSteps = req.max_battle_steps ?? 60;
+    this.autoGacha = Boolean(req.auto_gacha);
+    this.gachaMachine = req.gacha_machine ?? "move_up";
+    this.metaSavePath = req.meta_save_path ?? null;
+    this.battleSteps = 0;
+    this.episodeSteps = 0;
+    this.lastWave = 1;
+    this.episodeDone = false;
+
+    // Persist meta-progression from previous episode before GameManager clears localStorage
+    if (this.autoGacha && this.initialized && this.game?.scene?.gameData) {
+      this.metaSnap = snapshotMetaProgression(this.game.scene);
+      if (this.metaSavePath) {
+        try {
+          fs.mkdirSync(path.dirname(this.metaSavePath), { recursive: true });
+          fs.writeFileSync(this.metaSavePath, JSON.stringify(this.metaSnap), "utf8");
+        } catch {
+          // ignore disk write issues
+        }
+      }
+    } else if (this.autoGacha && !this.metaSnap && this.metaSavePath && fs.existsSync(this.metaSavePath)) {
+      try {
+        this.metaSnap = JSON.parse(fs.readFileSync(this.metaSavePath, "utf8")) as MetaProgressionSnapshot;
+      } catch {
+        // ignore corrupt meta save
+      }
+    }
+
+    // Clean up mocks & PromptHandler interval exactly like vitest.setup.ts afterEach()
+    if (PromptHandler.runInterval !== undefined) {
+      clearInterval(PromptHandler.runInterval);
+      PromptHandler.runInterval = undefined;
+    }
+    vi.restoreAllMocks();
+
+    const seedStr = req.seed ?? `${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
+    const startersIds = (req.starters?.length ? req.starters : DEFAULT_STARTERS) as [SpeciesId, ...SpeciesId[]];
+
+    this.game = new GameManager(this.phaserGame, true);
+    settings.general.battleStyle = BattleStyle.SWITCH;
+
+    let eggsPulled = 0;
+    if (this.autoGacha) {
+      if (this.metaSnap) {
+        restoreMetaProgression(this.game.scene, this.metaSnap);
+      }
+      const gachaReport = runAutoGacha(this.game.scene, this.gachaMachine);
+      eggsPulled = gachaReport.eggsPulled;
+
+      // Launch Classic using unlocked starters + unlocked Egg Moves (10-cost budget)
+      settings.general.battleStyle = BattleStyle.SET;
+      await this.game.runToTitle();
+      this.game.promptHandler.addToNextPrompt("TitlePhase", UiMode.TITLE, () => {
+        this.game.scene.gameMode = getGameMode(GameModes.CLASSIC);
+        const starters = buildStartersFromUnlockedPool(this.game.scene, startersIds, 10);
+        const selectStarterPhase = new SelectStarterPhase();
+        this.game.scene.phaseManager.pushNew("EncounterPhase", false);
+        selectStarterPhase.initBattle(starters);
+      });
+      await this.game.phaseInterceptor.to("CommandPhase");
+      settings.general.battleStyle = BattleStyle.SWITCH;
+    } else {
+      await this.game.classicMode.startBattle(...(startersIds as any));
+    }
+    this.initialized = true;
+
+    // Re-apply requested seed for battle RNG
+    Phaser.Math.RND.sow([seedStr]);
+    this.game.scene.seed = seedStr;
+
+    const currentPhase = this.game.scene.phaseManager.getCurrentPhase();
+    const { terminated, truncated, won, ctx } =
+      currentPhase && DECISION_PHASES.has(currentPhase.phaseName)
+        ? {
+            terminated: false,
+            truncated: false,
+            won: false,
+            ctx: {
+              phaseName: currentPhase.phaseName,
+              fieldIndex: (currentPhase as any).getFieldIndex?.() ?? 0,
+              battleSteps: this.battleSteps,
+              maxWave: this.maxWave,
+            },
+          }
+        : await this.advanceToDecision();
+    this.episodeDone = terminated || truncated;
+    this.prevSnap = this.takeSnapshot();
+
+    const metaStats = countMetaStats(this.game.scene);
+    const encoded = encodeState(this.game.scene, ctx);
+    return {
+      obs: encoded.obs,
+      action_mask: encoded.actionMask,
+      reward: 0,
+      terminated,
+      truncated,
+      info: {
+        wave: this.prevSnap.wave,
+        phase: ctx.phaseName,
+        money: this.game.scene.money ?? 0,
+        party_alive: this.prevSnap.playerAlive,
+        party_count: this.prevSnap.partyCount,
+        battle_steps: this.battleSteps,
+        episode_steps: this.episodeSteps,
+        won,
+        action_labels: encoded.actionLabels,
+        vouchers: metaStats.vouchersRemaining,
+        eggs: metaStats.eggsInIncubator,
+        unlocked_starters: metaStats.unlockedStarters,
+        unlocked_egg_moves: metaStats.unlockedEggMoves,
+        eggs_pulled: eggsPulled,
+      },
+    };
+  }
+
+  public async step(action: number): Promise<RlStepResponse> {
+    if (this.episodeDone) {
+      return {
+        obs: encodeState(this.game.scene, {
+          phaseName: "Done",
+          fieldIndex: 0,
+          battleSteps: this.battleSteps,
+          maxWave: this.maxWave,
+        }).obs,
+        action_mask: [true, ...new Array<boolean>(ACTION_COUNT - 1).fill(false)],
+        reward: 0,
+        terminated: true,
+        truncated: false,
+        info: {
+          wave: this.lastWave,
+          phase: "Done",
+          money: this.game.scene.money ?? 0,
+          party_alive: 0,
+          party_count: 0,
+          battle_steps: this.battleSteps,
+          episode_steps: this.episodeSteps,
+        },
+      };
+    }
+
+    this.episodeSteps++;
+    const currentPhaseName = this.game.scene.phaseManager.getCurrentPhase()?.phaseName ?? "";
+    if (currentPhaseName === "CommandPhase") {
+      this.battleSteps++;
+    }
+
+    try {
+      executeAction(this.game.scene, action);
+    } catch (err) {
+      console.error("[RL Worker] executeAction error:", err);
+      try {
+        this.game.scene.phaseManager.getCurrentPhase()?.end();
+      } catch {
+        // ignore
+      }
+    }
+    await Promise.resolve();
+
+    const { terminated, truncated, won, ctx } = await this.advanceToDecision();
+    this.episodeDone = terminated || truncated;
+
+    const currSnap = this.takeSnapshot();
+    const reward = this.computeStepReward(currSnap, terminated, won, truncated);
+    this.prevSnap = currSnap;
+    this.lastWave = currSnap.wave;
+
+    const encoded = encodeState(this.game.scene, ctx);
+    return {
+      obs: encoded.obs,
+      action_mask: encoded.actionMask,
+      reward,
+      terminated,
+      truncated,
+      info: {
+        wave: currSnap.wave,
+        phase: ctx.phaseName,
+        money: this.game.scene.money ?? 0,
+        party_alive: currSnap.playerAlive,
+        party_count: currSnap.partyCount,
+        battle_steps: this.battleSteps,
+        episode_steps: this.episodeSteps,
+        won,
+        action_labels: encoded.actionLabels,
+      },
+    };
+  }
+}
+
+test("rl-headless-worker", async () => {
+  const session = new HeadlessPokeRogueSession();
+
+  await new Promise<void>(resolveDone => {
+    const server = net.createServer(socket => {
+      socket.setNoDelay(true);
+      let buffer = "";
+
+      socket.on("data", async chunk => {
+        buffer += chunk.toString("utf8");
+        let newlineIdx: number;
+        while ((newlineIdx = buffer.indexOf("\n")) !== -1) {
+          const line = buffer.slice(0, newlineIdx).trim();
+          buffer = buffer.slice(newlineIdx + 1);
+          if (!line) continue;
+
+          try {
+            const req = JSON.parse(line) as RlRequest;
+            if (req.cmd === "close") {
+              socket.end();
+              server.close();
+              resolveDone();
+              return;
+            }
+            const res = req.cmd === "reset" ? await session.reset(req) : await session.step(req.action);
+            socket.write(`${JSON.stringify(res)}\n`);
+          } catch (err) {
+            const errRes = { error: String(err) };
+            socket.write(`${JSON.stringify(errRes)}\n`);
+          }
+        }
+      });
+
+      socket.on("close", () => {
+        server.close();
+        resolveDone();
+      });
+    });
+
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      process.stdout.write(`RL_WORKER_READY:${port}\n`);
+    });
+  });
+});

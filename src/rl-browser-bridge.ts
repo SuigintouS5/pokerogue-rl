@@ -1,0 +1,271 @@
+import { globalScene } from "#app/global-scene";
+import { Button } from "#enums/buttons";
+import { UiMode } from "#enums/ui-mode";
+import { getPlayerShopModifierTypeOptionsForWave } from "#modifiers/modifier-type";
+import { executeAction } from "../rl/bridge/action-executor";
+import { countMetaStats, type GachaMachineName, runAutoGacha } from "../rl/bridge/auto-gacha";
+import type { RlInferenceResponse } from "../rl/bridge/protocol";
+import { type DecisionContext, encodeState } from "../rl/bridge/state-encoder";
+
+const DECISION_PHASES = new Set([
+  "CommandPhase",
+  "SwitchPhase",
+  "CheckSwitchPhase",
+  "SelectModifierPhase",
+  "LearnMovePhase",
+]);
+
+/**
+ * Browser Playback Bridge & HUD Overlay.
+ * Activated only when visiting `http://localhost:8000/?rl=1` in dev mode.
+ */
+export function installRlBrowserBridge(): void {
+  const params = new URLSearchParams(window.location.search);
+  const wsUrl = params.get("rl_ws") ?? "ws://127.0.0.1:8765";
+  const autoGachaEnabled = params.get("auto_gacha") === "1";
+  const gachaMachine = (params.get("gacha_machine") as GachaMachineName | null) ?? "move_up";
+
+  let ws: WebSocket | null = null;
+  let connected = false;
+  let paused = false;
+  let delayMs = 450;
+  let inFlight = false;
+  let lastDecisionKey = "";
+  let battleSteps = 0;
+  let lastWave = 1;
+
+  // --- Build lightweight HUD Overlay ---
+  const hud = document.createElement("div");
+  hud.id = "rl-hud-overlay";
+  Object.assign(hud.style, {
+    position: "fixed",
+    top: "12px",
+    right: "12px",
+    width: "280px",
+    background: "rgba(15, 23, 42, 0.88)",
+    color: "#f8fafc",
+    fontFamily: "system-ui, -apple-system, sans-serif",
+    fontSize: "12px",
+    lineHeight: "1.45",
+    padding: "12px",
+    borderRadius: "10px",
+    border: "1px solid rgba(148, 163, 184, 0.35)",
+    boxShadow: "0 8px 24px rgba(0,0,0,0.45)",
+    zIndex: "99999",
+    backdropFilter: "blur(6px)",
+  });
+
+  hud.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+      <strong style="font-size:13px;color:#38bdf8;">PokéRogue RL Agent</strong>
+      <span id="rl-status" style="font-size:11px;padding:2px 6px;border-radius:4px;background:#7f1d1d;color:#fecaca;">Disconnected</span>
+    </div>
+    <div id="rl-meta" style="color:#cbd5e1;margin-bottom:4px;">Wave: - | Phase: - | Value: -</div>
+    <div id="rl-gacha-meta" style="color:#a5b4fc;font-size:11px;margin-bottom:8px;">${autoGachaEnabled ? `Auto-Gacha: ON (${gachaMachine})` : "Auto-Gacha: OFF (thêm &auto_gacha=1 để bật)"}</div>
+    <div style="font-weight:600;color:#94a3b8;margin-bottom:4px;">Top-3 Actions</div>
+    <div id="rl-top3" style="margin-bottom:10px;min-height:54px;color:#e2e8f0;">Waiting for decision...</div>
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px;">
+      <button id="rl-pause-btn" style="flex:1;padding:5px 8px;border:none;border-radius:6px;background:#0284c7;color:#fff;cursor:pointer;font-weight:600;">Pause</button>
+    </div>
+    <label style="display:flex;justify-content:space-between;align-items:center;color:#94a3b8;font-size:11px;">
+      <span>Delay: <strong id="rl-delay-val">${delayMs}ms</strong></span>
+      <input id="rl-delay-slider" type="range" min="100" max="2000" step="50" value="${delayMs}" style="width:140px;" />
+    </label>
+  `;
+  document.body.appendChild(hud);
+
+  const statusEl = hud.querySelector("#rl-status") as HTMLSpanElement;
+  const metaEl = hud.querySelector("#rl-meta") as HTMLDivElement;
+  const gachaMetaEl = hud.querySelector("#rl-gacha-meta") as HTMLDivElement;
+  const top3El = hud.querySelector("#rl-top3") as HTMLDivElement;
+  const pauseBtn = hud.querySelector("#rl-pause-btn") as HTMLButtonElement;
+  const delaySlider = hud.querySelector("#rl-delay-slider") as HTMLInputElement;
+  const delayVal = hud.querySelector("#rl-delay-val") as HTMLElement;
+
+  pauseBtn.addEventListener("click", () => {
+    paused = !paused;
+    pauseBtn.textContent = paused ? "Resume" : "Pause";
+    pauseBtn.style.background = paused ? "#16a34a" : "#0284c7";
+  });
+
+  delaySlider.addEventListener("input", () => {
+    delayMs = Number(delaySlider.value);
+    delayVal.textContent = `${delayMs}ms`;
+  });
+
+  function setStatus(ok: boolean, text: string): void {
+    connected = ok;
+    statusEl.textContent = text;
+    statusEl.style.background = ok ? "#14532d" : "#7f1d1d";
+    statusEl.style.color = ok ? "#bbf7d0" : "#fecaca";
+  }
+
+  function renderPrediction(wave: number, phaseName: string, pred: RlInferenceResponse): void {
+    metaEl.textContent = `Wave: ${wave} | ${phaseName} | V=${pred.value.toFixed(2)}`;
+    top3El.innerHTML = pred.top_actions
+      .map((item, idx) => {
+        const pct = (item.prob * 100).toFixed(1);
+        const barColor = idx === 0 ? "#38bdf8" : "#64748b";
+        return `
+          <div style="margin-bottom:4px;">
+            <div style="display:flex;justify-content:space-between;">
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:190px;">${item.label}</span>
+              <span>${pct}%</span>
+            </div>
+            <div style="height:4px;background:rgba(255,255,255,0.1);border-radius:2px;overflow:hidden;">
+              <div style="width:${pct}%;height:100%;background:${barColor};"></div>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  function connect(): void {
+    try {
+      ws = new WebSocket(wsUrl);
+      ws.onopen = () => setStatus(true, "Connected");
+      ws.onclose = () => {
+        setStatus(false, "Reconnecting...");
+        inFlight = false;
+        setTimeout(connect, 2000);
+      };
+      ws.onerror = () => {
+        setStatus(false, "Error");
+      };
+      ws.onmessage = evt => {
+        inFlight = false;
+        try {
+          const pred = JSON.parse(String(evt.data)) as RlInferenceResponse;
+          const scene = globalScene;
+          if (!scene || paused) return;
+          const phase = scene.phaseManager?.getCurrentPhase();
+          const wave = scene.currentBattle?.waveIndex ?? 1;
+          renderPrediction(wave, phase?.phaseName ?? "-", pred);
+
+          setTimeout(() => {
+            if (!paused && globalScene) {
+              executeAction(globalScene, pred.action);
+              lastDecisionKey = "";
+            }
+          }, delayMs);
+        } catch (err) {
+          console.error("[RL Bridge] Inference parse error:", err);
+        }
+      };
+    } catch {
+      setTimeout(connect, 2000);
+    }
+  }
+
+  connect();
+
+  // Poll BattleScene at 200ms intervals for decision phases
+  window.setInterval(() => {
+    const scene = globalScene;
+    if (!scene || !scene.phaseManager || paused || !connected || inFlight) {
+      return;
+    }
+
+    const phase = scene.phaseManager.getCurrentPhase();
+    if (!phase) return;
+
+    const wave = scene.currentBattle?.waveIndex ?? 1;
+    if (wave !== lastWave) {
+      lastWave = wave;
+      battleSteps = 0;
+    }
+
+    // Optional Auto-Gacha & Auto-Candy in browser mode: spend vouchers + candies automatically & display meta stats
+    if (autoGachaEnabled && scene.gameData) {
+      const report = runAutoGacha(scene, gachaMachine);
+      gachaMetaEl.textContent = `Gacha (${gachaMachine}): Eggs ${report.eggsInIncubator} | Vouchers ${report.vouchersRemaining} | Pool ${report.unlockedStarters} (${report.unlockedEggMoves} EM)`;
+      if (report.eggsPulled > 0 || report.passivesUnlocked > 0 || report.costReductionsBought > 0) {
+        scene.gameData.saveSystem?.().catch?.(() => {});
+      }
+    } else if (scene.gameData) {
+      const stats = countMetaStats(scene);
+      gachaMetaEl.textContent = `Eggs: ${stats.eggsInIncubator} | Vouchers: ${stats.vouchersRemaining} | Pool: ${stats.unlockedStarters}`;
+    }
+
+    const phaseName = phase.phaseName;
+    const uiMode = scene.ui?.mode;
+
+    // Auto-advance egg hatching / evolution phases when RL is active
+    if (
+      phaseName === "EggHatchPhase" ||
+      phaseName === "EggLapsePhase" ||
+      phaseName === "EggSummaryPhase" ||
+      phaseName === "EvolutionPhase"
+    ) {
+      scene.ui?.processInput(Button.ACTION);
+      return;
+    }
+
+    // Auto-advance simple message prompts when RL is active
+    if (uiMode === UiMode.MESSAGE) {
+      const msgHandler = scene.ui.handlers[UiMode.MESSAGE] as any;
+      if (msgHandler?.pendingPrompt || msgHandler?.awaitingActionInput) {
+        scene.ui.processInput(Button.ACTION);
+        return;
+      }
+    }
+
+    if (!DECISION_PHASES.has(phaseName)) {
+      return;
+    }
+
+    // Wait until UI actually entered the interactive mode for this phase
+    if (phaseName === "CommandPhase" && uiMode !== UiMode.COMMAND && uiMode !== UiMode.FIGHT) return;
+    if (phaseName === "SwitchPhase" && uiMode !== UiMode.PARTY) return;
+    if (phaseName === "CheckSwitchPhase" && uiMode !== UiMode.CONFIRM) return;
+    if (phaseName === "SelectModifierPhase" && uiMode !== UiMode.MODIFIER_SELECT) return;
+    if (phaseName === "LearnMovePhase" && uiMode !== UiMode.CONFIRM && uiMode !== UiMode.SUMMARY) return;
+
+    const fieldIndex = (phase as any).getFieldIndex?.() ?? (phase as any).fieldIndex ?? 0;
+    const key = `${wave}:${phaseName}:${fieldIndex}:${scene.currentBattle?.turn ?? 0}:${uiMode}`;
+    if (key === lastDecisionKey) {
+      return;
+    }
+    lastDecisionKey = key;
+
+    if (phaseName === "CommandPhase") {
+      battleSteps++;
+    }
+
+    const ctx: DecisionContext = {
+      phaseName,
+      fieldIndex,
+      battleSteps,
+      maxWave: 200,
+    };
+
+    if (phaseName === "SelectModifierPhase") {
+      ctx.rewardOptions = (phase as any).typeOptions ?? [];
+      ctx.shopOptions = scene.currentBattle
+        ? getPlayerShopModifierTypeOptionsForWave(scene.currentBattle.waveIndex, scene.getWaveMoneyAmount?.(1) ?? 0)
+        : [];
+      ctx.rerollCost =
+        typeof (phase as any).getRerollCost === "function"
+          ? (phase as any).getRerollCost(scene.lockModifierTiers)
+          : -1;
+    } else if (phaseName === "LearnMovePhase") {
+      ctx.learnMoveId = (phase as any).moveId;
+      ctx.learnMovePokemon = (phase as any).getPokemon?.();
+    } else if (phaseName === "SwitchPhase") {
+      ctx.isModalSwitch = Boolean((phase as any).isModal);
+    }
+
+    const encoded = encodeState(scene, ctx);
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      inFlight = true;
+      ws.send(
+        JSON.stringify({
+          obs: encoded.obs,
+          action_mask: encoded.actionMask,
+          action_labels: encoded.actionLabels,
+        }),
+      );
+    }
+  }, 200);
+}
