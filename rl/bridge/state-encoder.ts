@@ -411,11 +411,7 @@ export function encodeState(scene: BattleScene, ctx: DecisionContext): EncodedSt
       }
     }
 
-    // Run (wild battle only)
-    if (battle?.battleType === BattleType.WILD && ctx.fieldIndex === 0) {
-      actionMask[ACTION_RANGES.RUN] = true;
-      actionLabels[ACTION_RANGES.RUN] = "Chạy (Run)";
-    }
+    // Run is intentionally masked out in Classic mode: fleeing wild battles skips EXP, money, and shop rewards.
   } else if (ctx.phaseName === "SwitchPhase") {
     const battlerCount = battle?.getBattlerCount?.() ?? 1;
     for (let i = battlerCount; i < party.length && i < 6; i++) {
@@ -441,8 +437,10 @@ export function encodeState(scene: BattleScene, ctx: DecisionContext): EncodedSt
     actionMask[ACTION_RANGES.NO_SWITCH] = true;
     actionLabels[ACTION_RANGES.NO_SWITCH] = "Giữ nguyên";
   } else if (ctx.phaseName === "SelectModifierPhase") {
+    let hasFreeReward = false;
     for (let i = 0; i < Math.min(6, rewards.length); i++) {
       if (rewards[i]?.type) {
+        hasFreeReward = true;
         actionMask[ACTION_RANGES.REWARD_START + i] = true;
         actionLabels[ACTION_RANGES.REWARD_START + i] = `Thưởng: ${rewards[i].type.name}`;
       }
@@ -458,8 +456,11 @@ export function encodeState(scene: BattleScene, ctx: DecisionContext): EncodedSt
       actionMask[ACTION_RANGES.REROLL] = true;
       actionLabels[ACTION_RANGES.REROLL] = `Reroll (${ctx.rerollCost}₽)`;
     }
-    actionMask[ACTION_RANGES.SKIP_SHOP] = true;
-    actionLabels[ACTION_RANGES.SKIP_SHOP] = "Bỏ qua Shop";
+    // Never skip free post-wave rewards; only allow SKIP_SHOP if no free reward is available
+    if (!hasFreeReward) {
+      actionMask[ACTION_RANGES.SKIP_SHOP] = true;
+      actionLabels[ACTION_RANGES.SKIP_SHOP] = "Bỏ qua Shop";
+    }
   } else if (ctx.phaseName === "LearnMovePhase") {
     const learnerMoves = ctx.learnMovePokemon?.getMoveset?.() ?? [];
     const newMoveName = ctx.learnMoveId !== undefined ? (allMoves[ctx.learnMoveId]?.name ?? "Chiêu mới") : "Chiêu mới";

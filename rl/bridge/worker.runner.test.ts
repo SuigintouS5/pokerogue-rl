@@ -47,6 +47,7 @@ interface RewardSnapshot {
   playerAlive: number;
   enemyAlive: number;
   partyCount: number;
+  totalLevels: number;
 }
 
 class HeadlessPokeRogueSession {
@@ -83,6 +84,7 @@ class HeadlessPokeRogueSession {
       const maxHp = Math.max(1, e.getMaxHp?.() ?? 1);
       return acc + Math.max(0, e.hp) / maxHp;
     }, 0);
+    const totalLevels = party.reduce((acc, p) => acc + (p?.level ?? 0), 0);
     return {
       wave: scene.currentBattle?.waveIndex ?? 1,
       playerHpSum,
@@ -90,6 +92,7 @@ class HeadlessPokeRogueSession {
       playerAlive: party.filter(p => p && !p.isFainted()).length,
       enemyAlive: enemies.filter(e => e && !e.isFainted()).length,
       partyCount: party.length,
+      totalLevels,
     };
   }
 
@@ -102,7 +105,8 @@ class HeadlessPokeRogueSession {
 
     if (curr.wave > prev.wave) {
       const wavesCleared = curr.wave - prev.wave;
-      reward += 2.0 * wavesCleared;
+      const avgHpRatio = curr.playerHpSum / Math.max(1, curr.partyCount);
+      reward += 2.0 * wavesCleared + 0.5 * avgHpRatio;
       if (BOSS_WAVES.has(prev.wave)) {
         reward += 5.0;
       }
@@ -111,22 +115,27 @@ class HeadlessPokeRogueSession {
       // Within the same wave: dense HP & KO shaping
       const enemyHpDelta = Math.max(0, prev.enemyHpSum - curr.enemyHpSum);
       const playerHpDelta = Math.max(0, prev.playerHpSum - curr.playerHpSum);
-      reward += 0.5 * enemyHpDelta - 0.3 * playerHpDelta;
+      reward += 0.6 * enemyHpDelta - 0.3 * playerHpDelta;
 
       const enemyKos = Math.max(0, prev.enemyAlive - curr.enemyAlive);
       const playerFaints = Math.max(0, prev.playerAlive - curr.playerAlive);
-      reward += 1.0 * enemyKos - 1.0 * playerFaints;
+      reward += 1.5 * enemyKos - 1.0 * playerFaints;
+    }
+
+    // Reward leveling up (encourages fighting & EXP gain)
+    if (curr.totalLevels > prev.totalLevels && curr.partyCount === prev.partyCount) {
+      reward += 0.3 * (curr.totalLevels - prev.totalLevels);
     }
 
     // Bonus for catching a new Pokemon when party was not full
     if (curr.partyCount > prev.partyCount && prev.partyCount < 6) {
-      reward += 0.5;
+      reward += 0.8;
     }
 
     if (won) {
       reward += 50.0;
     } else if (terminated) {
-      reward -= 10.0;
+      reward -= 5.0;
     } else if (truncated) {
       reward -= 2.0;
     }

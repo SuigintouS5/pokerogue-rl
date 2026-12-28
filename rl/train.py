@@ -112,9 +112,10 @@ def parse_args() -> argparse.Namespace:
         default=DEFAULT_STARTERS,
         help="Starter SpeciesIds (default: 1 4 7 = Bulbasaur, Charmander, Squirtle)",
     )
-    parser.add_argument("--n-steps", type=int, default=256, help="Rollout steps per env per update")
-    parser.add_argument("--batch-size", type=int, default=64, help="Minibatch size")
+    parser.add_argument("--n-steps", type=int, default=512, help="Rollout steps per env per update")
+    parser.add_argument("--batch-size", type=int, default=128, help="Minibatch size")
     parser.add_argument("--lr", type=float, default=3e-4, help="Learning rate")
+    parser.add_argument("--ent-coef", type=float, default=0.03, help="Entropy coefficient for exploration")
     parser.add_argument("--device", type=str, default="auto", help="PyTorch device (auto, cpu, cuda)")
     parser.add_argument("--save-dir", type=str, default="rl/checkpoints", help="Checkpoint output directory")
     parser.add_argument("--log-dir", type=str, default="rl/logs", help="TensorBoard log directory")
@@ -169,7 +170,7 @@ def main() -> None:
                 batch_size=args.batch_size,
                 gamma=0.99,
                 gae_lambda=0.95,
-                ent_coef=0.01,
+                ent_coef=args.ent_coef,
                 policy_kwargs={"net_arch": {"pi": [256, 256], "vf": [256, 256]}},
                 tensorboard_log=str(log_dir),
                 device=args.device,
