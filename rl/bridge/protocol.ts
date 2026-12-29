@@ -54,11 +54,15 @@ export interface RlStepRequest {
   action: number;
 }
 
+export interface RlPlannerStepRequest {
+  cmd: "planner_step";
+}
+
 export interface RlCloseRequest {
   cmd: "close";
 }
 
-export type RlRequest = RlResetRequest | RlStepRequest | RlCloseRequest;
+export type RlRequest = RlResetRequest | RlStepRequest | RlPlannerStepRequest | RlCloseRequest;
 
 export interface RlStepResponse {
   obs: RlObservation;

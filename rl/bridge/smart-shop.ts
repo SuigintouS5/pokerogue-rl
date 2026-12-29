@@ -138,7 +138,11 @@ export function pickSmartShopAction(
       : 0;
   const lead = aliveMons[0];
   const leadHpRatio = lead ? Math.max(0, lead.hp) / Math.max(1, lead.getMaxHp?.() ?? 1) : 0;
-  const anyLowHp = aliveMons.some(p => p.hp / Math.max(1, p.getMaxHp?.() ?? 1) < 0.6) || leadHpRatio < 0.7;
+  const wave = battle?.waveIndex ?? 1;
+  const upcomingMajorFight = new Set([7, 9, 19, 24, 29, 39, 49, 54, 94, 144, 179, 181, 183, 185, 187, 189, 194, 199]).has(wave);
+  const healThreshold = upcomingMajorFight ? 0.85 : 0.6;
+  const leadThreshold = upcomingMajorFight ? 0.9 : 0.7;
+  const anyLowHp = aliveMons.some(p => p.hp / Math.max(1, p.getMaxHp?.() ?? 1) < healThreshold) || leadHpRatio < leadThreshold;
 
   // 1 & 2. Buy Revive or Heal from Shop if needed and affordable
   if (shopPurchasesThisWave < maxShopPurchasesPerWave) {

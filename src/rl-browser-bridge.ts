@@ -7,6 +7,7 @@ import { countMetaStats, type GachaMachineName, runAutoGacha } from "../rl/bridg
 import { ACTION_RANGES, type RlInferenceResponse } from "../rl/bridge/protocol";
 import { pickSmartShopAction } from "../rl/bridge/smart-shop";
 import { type DecisionContext, encodeState } from "../rl/bridge/state-encoder";
+import { planOptimalAction } from "../rl/bridge/tactical-planner";
 
 const DECISION_PHASES = new Set([
   "CommandPhase",
@@ -23,6 +24,7 @@ export function installRlBrowserBridge(): void {
   const wsUrl = params.get("rl_ws") ?? "ws://127.0.0.1:8765";
   const autoGachaEnabled = params.get("auto_gacha") === "1";
   const gachaMachine = (params.get("gacha_machine") as GachaMachineName | null) ?? "move_up";
+  let usePlannerMode = params.get("mode") !== "ppo";
 
   let ws: WebSocket | null = null;
   let connected = false;
@@ -64,8 +66,9 @@ export function installRlBrowserBridge(): void {
     <div id="rl-gacha-meta" style="color:#a5b4fc;font-size:11px;margin-bottom:8px;">${autoGachaEnabled ? `Auto-Gacha: ON (${gachaMachine})` : "Auto-Gacha: OFF (thêm &auto_gacha=1 để bật)"}</div>
     <div style="font-weight:600;color:#94a3b8;margin-bottom:4px;">Top-3 Actions</div>
     <div id="rl-top3" style="margin-bottom:10px;min-height:54px;color:#e2e8f0;">Waiting for decision...</div>
-    <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px;">
+    <div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;">
       <button id="rl-pause-btn" style="flex:1;padding:5px 8px;border:none;border-radius:6px;background:#0284c7;color:#fff;cursor:pointer;font-weight:600;">Pause</button>
+      <button id="rl-mode-btn" style="flex:1;padding:5px 8px;border:none;border-radius:6px;background:#7c3aed;color:#fff;cursor:pointer;font-weight:600;">${usePlannerMode ? "Planner" : "PPO"}</button>
     </div>
     <label style="display:flex;justify-content:space-between;align-items:center;color:#94a3b8;font-size:11px;">
       <span>Delay: <strong id="rl-delay-val">${delayMs}ms</strong></span>
@@ -79,6 +82,7 @@ export function installRlBrowserBridge(): void {
   const gachaMetaEl = hud.querySelector("#rl-gacha-meta") as HTMLDivElement;
   const top3El = hud.querySelector("#rl-top3") as HTMLDivElement;
   const pauseBtn = hud.querySelector("#rl-pause-btn") as HTMLButtonElement;
+  const modeBtn = hud.querySelector("#rl-mode-btn") as HTMLButtonElement;
   const delaySlider = hud.querySelector("#rl-delay-slider") as HTMLInputElement;
   const delayVal = hud.querySelector("#rl-delay-val") as HTMLElement;
 
@@ -86,6 +90,17 @@ export function installRlBrowserBridge(): void {
     paused = !paused;
     pauseBtn.textContent = paused ? "Resume" : "Pause";
     pauseBtn.style.background = paused ? "#16a34a" : "#0284c7";
+  });
+
+  modeBtn.addEventListener("click", () => {
+    usePlannerMode = !usePlannerMode;
+    modeBtn.textContent = usePlannerMode ? "Planner" : "PPO";
+    modeBtn.style.background = usePlannerMode ? "#7c3aed" : "#0f766e";
+    if (usePlannerMode) {
+      setStatus(true, "Planner Ready");
+    } else if (!connected) {
+      connect();
+    }
   });
 
   delaySlider.addEventListener("input", () => {
@@ -158,12 +173,19 @@ export function installRlBrowserBridge(): void {
     }
   }
 
-  connect();
+  if (usePlannerMode) {
+    setStatus(true, "Planner Ready");
+  } else {
+    connect();
+  }
 
   // Poll BattleScene at 200ms intervals for decision phases
   window.setInterval(() => {
     const scene = globalScene;
-    if (!scene || !scene.phaseManager || paused || !connected || inFlight) {
+    if (!scene || !scene.phaseManager || paused || inFlight) {
+      return;
+    }
+    if (!usePlannerMode && !connected) {
       return;
     }
 
@@ -309,6 +331,20 @@ export function installRlBrowserBridge(): void {
       ctx.learnMovePokemon = (phase as any).getPokemon?.();
     } else if (phaseName === "SwitchPhase") {
       ctx.isModalSwitch = Boolean((phase as any).isModal);
+    }
+
+    if (usePlannerMode) {
+      const pred = planOptimalAction(scene, phaseName, fieldIndex);
+      renderPrediction(wave, phaseName, pred);
+      inFlight = true;
+      setTimeout(() => {
+        inFlight = false;
+        if (!paused && globalScene) {
+          executeAction(globalScene, pred.action);
+          lastDecisionKey = "";
+        }
+      }, delayMs);
+      return;
     }
 
     const encoded = encodeState(scene, ctx);

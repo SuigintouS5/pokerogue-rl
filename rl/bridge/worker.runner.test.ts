@@ -30,6 +30,7 @@ import {
 import { ACTION_COUNT, ACTION_RANGES, type RlRequest, type RlResetRequest, type RlStepResponse } from "./protocol";
 import { pickSmartShopAction } from "./smart-shop";
 import { type DecisionContext, encodeState } from "./state-encoder";
+import { planOptimalAction } from "./tactical-planner";
 
 // v3: PPO focuses 100% on Battle (CommandPhase), Forced Switch (SwitchPhase), and LearnMovePhase.
 // CheckSwitchPhase is eliminated via BattleStyle.SET, and SelectModifierPhase is handled by Smart Shop Engine.
@@ -468,14 +469,18 @@ class HeadlessPokeRogueSession {
         handled = false;
       }
       if (!handled) {
-        if (samePhaseTicks >= 15) {
-          // Force-dismiss any unhandled prompt or end stalled non-decision phase
+        if (samePhaseTicks >= 10) {
+          // Dismiss any message/prompt waiting on user input
           try {
-            scene.ui?.processInput(Button.ACTION);
+            if (scene.ui?.mode === UiMode.MESSAGE || scene.ui?.mode === UiMode.CONFIRM || scene.ui?.mode === UiMode.OPTION_SELECT) {
+              scene.ui.processInput(Button.ACTION);
+            }
           } catch {
             // ignore UI mode mismatch
           }
-          if (samePhaseTicks >= 25) {
+          // Yield a real timer tick so async animations/promises (VictoryPhase/ExpPhase/LevelUp) can finish
+          await new Promise(r => setTimeout(r, 2));
+          if (samePhaseTicks >= 150) {
             try {
               activePhase.end();
             } catch {
@@ -488,17 +493,25 @@ class HeadlessPokeRogueSession {
             }
             samePhaseTicks = 0;
           }
+        } else {
+          await new Promise(r => setImmediate(r));
         }
-        await new Promise(r => setImmediate(r));
       }
     }
 
-    // Guard exceeded -> truncate episode cleanly
+    // Guard exceeded -> truncate episode cleanly with diagnostic phase:uiMode
+    const stuckPhase = pm.getCurrentPhase()?.phaseName ?? "None";
+    const stuckUi = UiMode[scene.ui?.mode as number] ?? String(scene.ui?.mode);
     return {
       terminated: false,
       truncated: true,
       won: false,
-      ctx: { phaseName: "Timeout", fieldIndex: 0, battleSteps: this.battleSteps, maxWave: this.maxWave },
+      ctx: {
+        phaseName: `Timeout(${stuckPhase}:${stuckUi})`,
+        fieldIndex: 0,
+        battleSteps: this.battleSteps,
+        maxWave: this.maxWave,
+      },
     };
   }
 
@@ -631,6 +644,15 @@ class HeadlessPokeRogueSession {
     };
   }
 
+  public async plannerStep(): Promise<RlStepResponse> {
+    const phase = this.game.scene.phaseManager.getCurrentPhase();
+    const phaseName = phase?.phaseName ?? "";
+    const fieldIndex = (phase as any)?.getFieldIndex?.() ?? (phase as any)?.fieldIndex ?? 0;
+    const plan = planOptimalAction(this.game.scene, phaseName, fieldIndex);
+    const res = await this.step(plan.action);
+    return res;
+  }
+
   public async step(action: number): Promise<RlStepResponse> {
     if (this.episodeDone) {
       return {
@@ -729,7 +751,12 @@ test("rl-headless-worker", async () => {
               resolveDone();
               return;
             }
-            const res = req.cmd === "reset" ? await session.reset(req) : await session.step(req.action);
+            const res =
+              req.cmd === "reset"
+                ? await session.reset(req)
+                : req.cmd === "planner_step"
+                  ? await session.plannerStep()
+                  : await session.step(req.action);
             socket.write(`${JSON.stringify(res)}\n`);
           } catch (err) {
             const errRes = { error: String(err) };
