@@ -18,93 +18,106 @@ function scoreRewardItem(
   const type = opt?.type as any;
   if (!type) return -999;
 
-  const name = String(type.name ?? "").toLowerCase();
+  // Check BOTH localized name AND language-independent id/localeKey so it works in English & Vietnamese!
+  const text = `${String(type.name ?? "")} ${String(type.id ?? "")} ${String(type.localeKey ?? "")}`.toLowerCase();
   const tier: number = typeof type.tier === "number" ? type.tier : 0;
+  const pokeballType: PokeballType | undefined = type.pokeballType;
+  const isVoucher = type.voucherType !== undefined || text.includes("voucher");
 
-  // Base score strongly respects item rarity (Common=0 .. Master=4)
-  let score = tier * 14;
+  // Strong rarity priority: Common=0, Great=25, Ultra=50, Rogue=75, Master=100
+  let score = tier * 25;
+
+  // Egg Vouchers are permanent account progression (feeds Auto-Gacha!)
+  if (isVoucher) {
+    score += 55;
+  }
+
+  // Direct language-independent Pokeball checks
+  if (pokeballType === PokeballType.MASTER_BALL || text.includes("master_ball") || text.includes("master ball")) {
+    score += 60;
+  } else if (pokeballType === PokeballType.ROGUE_BALL || text.includes("rogue_ball") || text.includes("rogue ball")) {
+    score += 25;
+  } else if (pokeballType === PokeballType.ULTRA_BALL || text.includes("ultra_ball") || text.includes("ultra ball")) {
+    score += totalBalls < 10 ? 18 : 8;
+  } else if (pokeballType === PokeballType.GREAT_BALL || pokeballType === PokeballType.POKEBALL) {
+    score += totalBalls < 5 ? 12 : 2;
+  }
 
   // S-tier permanent progression / carry multipliers
   if (
-    name.includes("exp. all") ||
-    name.includes("exp. share") ||
-    name.includes("amulet coin") ||
-    name.includes("golden punch") ||
-    name.includes("mega bracelet") ||
-    name.includes("dynamax band") ||
-    name.includes("tera orb") ||
-    name.includes("multi lens") ||
-    name.includes("shiny charm") ||
-    name.includes("ability charm") ||
-    name.includes("healing charm") ||
-    name.includes("catching charm") ||
-    name.includes("lock capsule") ||
-    name.includes("leftovers") ||
-    name.includes("shell bell") ||
-    name.includes("reviver seed") ||
-    name.includes("focus band") ||
-    name.includes("king's rock") ||
-    name.includes("soul dew") ||
-    name.includes("lucky egg") ||
-    name.includes("golden egg")
+    text.includes("exp_share") ||
+    text.includes("exp. share") ||
+    text.includes("exp_balance") ||
+    text.includes("exp. all") ||
+    text.includes("amulet_coin") ||
+    text.includes("amulet coin") ||
+    text.includes("golden_punch") ||
+    text.includes("golden punch") ||
+    text.includes("mega_bracelet") ||
+    text.includes("dynamax_band") ||
+    text.includes("tera_orb") ||
+    text.includes("multi_lens") ||
+    text.includes("multi lens") ||
+    text.includes("shiny_charm") ||
+    text.includes("ability_charm") ||
+    text.includes("healing_charm") ||
+    text.includes("catching_charm") ||
+    text.includes("lock_capsule") ||
+    text.includes("leftovers") ||
+    text.includes("shell_bell") ||
+    text.includes("shell bell") ||
+    text.includes("reviver_seed") ||
+    text.includes("reviver seed") ||
+    text.includes("focus_band") ||
+    text.includes("kings_rock") ||
+    text.includes("soul_dew") ||
+    text.includes("lucky_egg") ||
+    text.includes("golden_egg") ||
+    text.includes("relic_gold") ||
+    text.includes("big_nugget")
   ) {
     score += 35;
   }
 
-  // Level-up candies are consistently strong throughout Classic
-  if (name.includes("rarer candy")) score += 32;
-  else if (name.includes("rare candy")) score += 26;
+  // Level-up candies
+  if (text.includes("rarer_candy") || text.includes("rarer candy")) score += 32;
+  else if (text.includes("rare_candy") || text.includes("rare candy")) score += 22;
 
   // Vitamins & permanent held damage/stat items
   if (
-    name.includes("protein") ||
-    name.includes("calcium") ||
-    name.includes("carbos") ||
-    name.includes("iron") ||
-    name.includes("zinc") ||
-    name.includes("hp up") ||
-    name.includes("scope lens") ||
-    name.includes("wide lens") ||
-    name.includes("quick claw") ||
-    name.includes("silk scarf") ||
-    name.includes("charcoal") ||
-    name.includes("mystic water") ||
-    name.includes("miracle seed") ||
-    name.includes("magnet") ||
-    name.includes("black belt") ||
-    name.includes("sharp beak") ||
-    name.includes("twisted spoon")
+    text.includes("base_stat_booster") ||
+    text.includes("attack_type_booster") ||
+    text.includes("protein") ||
+    text.includes("calcium") ||
+    text.includes("carbos") ||
+    text.includes("iron") ||
+    text.includes("zinc") ||
+    text.includes("hp up") ||
+    text.includes("scope_lens") ||
+    text.includes("wide_lens") ||
+    text.includes("quick_claw")
   ) {
-    score += 16;
+    score += 14;
   }
 
-  // Situational healing / revive
-  if (name.includes("sacred ash") || name.includes("revive")) {
-    score += anyFainted ? 40 : -15;
-  } else if (name.includes("full restore") || name.includes("max potion") || name.includes("hyper potion") || name.includes("super potion") || name.includes("potion")) {
-    score += avgHpRatio < 0.72 ? 28 : -8;
-  } else if (name.includes("elixir") || name.includes("ether")) {
-    score += 4;
+  // Situational healing / revive (only beat higher-tier rewards when truly needed)
+  if (text.includes("sacred_ash") || text.includes("revive")) {
+    score += anyFainted ? 32 : -15;
+  } else if (
+    text.includes("full_restore") ||
+    text.includes("potion") ||
+    text.includes("heal")
+  ) {
+    score += avgHpRatio < 0.65 ? 20 : -10;
+  } else if (text.includes("elixir") || text.includes("ether")) {
+    score += 3;
   }
 
-  // Pokeballs: helpful when stock is low, less urgent when already stocked
-  if (name.includes("master ball")) {
-    score += 45;
-  } else if (name.includes("rogue ball") || name.includes("ultra ball")) {
-    score += totalBalls < 10 ? 18 : 8;
-  } else if (name.includes("great ball") || name.includes("poké ball") || name.includes("poke ball")) {
-    score += totalBalls < 5 ? 14 : 2;
-  }
-
-  // Temporary X-items / lures / TMs are usually lower priority than permanent upgrades early on
-  if (name.includes("dire hit") || name.includes("guard spec") || name.includes("x accuracy")) {
-    score -= 10;
-  } else if (name.includes("lure")) {
+  // Low-priority temporary filler
+  if (text.includes("dire_hit") || text.includes("guard_spec") || text.includes("x_accuracy") || text.includes("lure")) {
     score -= 12;
-  } else if (name.startsWith("tm")) {
-    score += 4;
-  } else if (name.includes("berry")) {
-    score += 7;
+  } else if (text.includes("berry")) {
+    score += 5;
   }
 
   return score;
