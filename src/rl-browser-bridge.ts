@@ -191,6 +191,33 @@ export function installRlBrowserBridge(): void {
     const phaseName = phase.phaseName;
     const uiMode = scene.ui?.mode;
 
+    // Auto-pick best eligible Pokemon when a shop/reward item opens the PARTY menu (Potion/Revive/Candy/Held Item)
+    if (phaseName === "SelectModifierPhase" && uiMode === UiMode.PARTY) {
+      const partyHandler = scene.ui.handlers[UiMode.PARTY] as any;
+      const party = scene.getPlayerParty?.() ?? [];
+      const filter = partyHandler?.pokemonFilter;
+      let bestIdx = -1;
+      let bestScore = -Infinity;
+      for (let i = 0; i < party.length; i++) {
+        const mon = party[i];
+        if (!mon) continue;
+        if (typeof filter === "function" && filter(mon) !== null) continue;
+        const maxHp = Math.max(1, mon.getMaxHp?.() ?? 1);
+        const hpRatio = mon.hp / maxHp;
+        const score = mon.isFainted() ? 100 - i : (1 - hpRatio) * 10 - i * 0.1;
+        if (score > bestScore) {
+          bestScore = score;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx >= 0 && typeof partyHandler?.selectCallback === "function") {
+        const cb = partyHandler.selectCallback;
+        partyHandler.selectCallback = null;
+        cb(bestIdx, 0);
+        return;
+      }
+    }
+
     // Auto-advance egg hatching / evolution phases when RL is active
     if (
       phaseName === "EggHatchPhase" ||

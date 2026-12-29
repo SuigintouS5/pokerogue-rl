@@ -546,7 +546,20 @@ export function encodeState(scene: BattleScene, ctx: DecisionContext): EncodedSt
         actionLabels[ACTION_RANGES.SHOP_START + i] = `Mua: ${opt.type.name} (${opt.cost}₽)`;
       }
     }
-    if (ctx.rerollCost !== undefined && ctx.rerollCost >= 0 && money >= ctx.rerollCost) {
+    // Only allow Reroll in late-game prep (Wave 180+) when party is healthy and player has plenty of spare money
+    const avgHpRatio =
+      party.length > 0
+        ? party.reduce((acc, p) => acc + (p ? Math.max(0, p.hp) / Math.max(1, p.getMaxHp?.() ?? 1) : 0), 0) / party.length
+        : 1;
+    const allAlive = party.length > 0 && party.every(p => p && !p.isFainted());
+    if (
+      wave >= 180 &&
+      allAlive &&
+      avgHpRatio >= 0.8 &&
+      ctx.rerollCost !== undefined &&
+      ctx.rerollCost >= 0 &&
+      money >= ctx.rerollCost * 5
+    ) {
       actionMask[ACTION_RANGES.REROLL] = true;
       actionLabels[ACTION_RANGES.REROLL] = `Reroll (${ctx.rerollCost}₽)`;
     }
