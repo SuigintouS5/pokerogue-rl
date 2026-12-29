@@ -206,7 +206,21 @@ class PokeRogueEnv(gym.Env):
         }
         if self.meta_save_path:
             payload["meta_save_path"] = self.meta_save_path
-        res = self._rpc(payload)
+
+        # Auto-recover from occasional headless worker timeouts/crashes without killing long training runs
+        last_err: Exception | None = None
+        res: dict[str, Any] | None = None
+        for attempt in range(3):
+            try:
+                res = self._rpc(payload)
+                break
+            except Exception as err:
+                last_err = err
+                self._close_worker()
+                payload["seed"] = str(int(self.np_random.integers(0, 2**31 - 1)))
+                time.sleep(1.0)
+        if res is None:
+            raise RuntimeError(f"PokéRogue worker failed reset after 3 attempts: {last_err}")
 
         obs = self._parse_obs(res["obs"])
         mask = np.asarray(res["action_mask"], dtype=bool)
@@ -218,7 +232,15 @@ class PokeRogueEnv(gym.Env):
         return obs, self._last_info
 
     def step(self, action: int | np.integer) -> tuple[dict[str, np.ndarray], float, bool, bool, dict[str, Any]]:
-        res = self._rpc({"cmd": "step", "action": int(action)})
+        try:
+            res = self._rpc({"cmd": "step", "action": int(action)})
+        except Exception as err:
+            # Recover gracefully by closing broken worker and truncating current episode
+            self._close_worker()
+            zero_obs = {key: np.zeros(dim, dtype=np.float32) for key, dim in OBS_SHAPES.items()}
+            self._current_mask = np.zeros(ACTION_COUNT, dtype=bool)
+            self._current_mask[0] = True
+            return zero_obs, 0.0, False, True, {"wave": self._last_info.get("wave", 1), "error": str(err)}
         obs = self._parse_obs(res["obs"])
         mask = np.asarray(res["action_mask"], dtype=bool)
         if mask.shape != (ACTION_COUNT,) or not mask.any():
