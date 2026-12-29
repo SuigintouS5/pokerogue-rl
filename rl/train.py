@@ -125,7 +125,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--n-steps", type=int, default=512, help="Rollout steps per env per update")
     parser.add_argument("--batch-size", type=int, default=128, help="Minibatch size")
-    parser.add_argument("--lr", type=float, default=3e-4, help="Initial learning rate (decays linearly to 15%)")
+    parser.add_argument("--lr", type=float, default=3e-4, help="Initial learning rate (decays linearly to 15%%)")
     parser.add_argument("--ent-coef", type=float, default=0.015, help="Entropy coefficient for exploration")
     parser.add_argument("--device", type=str, default="auto", help="PyTorch device (auto, cpu, cuda)")
     parser.add_argument("--save-dir", type=str, default="rl/checkpoints", help="Checkpoint output directory")
