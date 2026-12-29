@@ -36,6 +36,100 @@ const SETUP_MOVES = new Set([
 
 const SLEEP_MOVES = new Set(["spore", "sleep powder", "hypnosis", "yawn", "dark void", "sing"]);
 
+const ETERNATUS_RAYQUAZA_COUNTER_TYPES = new Set<PokemonType>([
+  PokemonType.FAIRY,
+  PokemonType.STEEL,
+  PokemonType.GROUND,
+  PokemonType.ICE,
+]);
+
+/**
+ * Evaluate whether catching a wild Pokemon genuinely improves our Classic team
+ * (Shiny luck, Legendary/high BST, Pickup utility, Fairy/Steel/Ground/Ice boss counters, or weakness coverage).
+ */
+function evaluateWildCatchValue(
+  target: EnemyPokemon,
+  party: PlayerPokemon[],
+  wave: number,
+): { shouldCatch: boolean; reason: string; score: number } {
+  const species = target.species;
+  const bst: number = (species as any)?.baseTotal ?? 300;
+  const isShiny = Boolean(target.shiny);
+  const isLegendary = Boolean((species as any)?.legendary || (species as any)?.subLegendary || (species as any)?.mythical || bst >= 570);
+  const abilityName = String(target.getAbility?.()?.name ?? "").toLowerCase();
+  const isUtility = abilityName === "pickup" || abilityName === "honey gather";
+
+  // 1. Always catch Shiny or Legendary/Mythical!
+  if (isShiny) return { shouldCatch: true, reason: "Shiny (Luck+)", score: 120 };
+  if (isLegendary) return { shouldCatch: true, reason: "Legendary", score: 115 };
+
+  // Don't waste turns catching weak early-route junk before Wave 5 (except Shiny/Pickup)
+  const partyHasUtility = party.some(p => {
+    const ab = String(p?.getAbility?.()?.name ?? "").toLowerCase();
+    return ab === "pickup" || ab === "honey gather";
+  });
+  if (isUtility && !partyHasUtility && party.length < 6) {
+    return { shouldCatch: true, reason: "Pickup/Utility", score: 85 };
+  }
+
+  if (party.length >= 6 || wave < 5) {
+    return { shouldCatch: false, reason: "", score: 0 };
+  }
+
+  // Skip weak early-route rodents/bugs unless they have decent stats or evolve strongly
+  const canEvolve = Boolean((species as any)?.evolutions?.length || (species as any)?.hasEvolutions);
+  if (bst < 300 && !canEvolve) {
+    return { shouldCatch: false, reason: "", score: 0 };
+  }
+
+  let score = 0;
+  if (bst >= 480) score += 35;
+  else if (bst >= 400) score += 22;
+  else if (bst >= 320 || canEvolve) score += 10;
+
+  // Count types already in our party
+  const partyTypeCounts = new Map<PokemonType, number>();
+  for (const p of party) {
+    for (const t of p?.getTypes?.() ?? []) {
+      partyTypeCounts.set(t, (partyTypeCounts.get(t) ?? 0) + 1);
+    }
+  }
+
+  const targetTypes = target.getTypes?.() ?? [];
+  let synergyTag = "Synergy";
+  for (const t of targetTypes) {
+    const existing = partyTypeCounts.get(t) ?? 0;
+    if (existing === 0) {
+      score += 18;
+      if (ETERNATUS_RAYQUAZA_COUNTER_TYPES.has(t)) {
+        score += 22; // Fairy/Steel/Ground/Ice are S-tier for Wave 195 Mega Rayquaza & Wave 200 Eternatus!
+        synergyTag = `${PokemonType[t]} Counter`;
+      }
+    } else if (existing >= 2) {
+      score -= 25; // Strongly avoid stacking duplicate types
+    } else {
+      score -= 8;
+    }
+  }
+
+  // Check if this wild mon resists types that 2+ of our current party members are weak to
+  let weaknessCoverage = 0;
+  for (let atkType = 0; atkType < NUM_REGULAR_TYPES; atkType++) {
+    let weakCount = 0;
+    for (const p of party) {
+      if (p && getEffectiveness(atkType as PokemonType, p) >= 2) {
+        weakCount++;
+      }
+    }
+    if (weakCount >= 2 && getEffectiveness(atkType as PokemonType, target) <= 0.5) {
+      weaknessCoverage++;
+    }
+  }
+  score += Math.min(30, weaknessCoverage * 12);
+
+  return { shouldCatch: score >= 45, reason: synergyTag, score };
+}
+
 function getStageMultiplier(stage: number): number {
   const s = Math.max(-6, Math.min(6, stage || 0));
   return s >= 0 ? (2 + s) / 2 : 2 / (2 - s);
@@ -269,23 +363,29 @@ export function planOptimalAction(scene: BattleScene, phaseName: string, fieldIn
         const isCatchable = (target as any).isCatchable?.() !== false;
         const counts = scene.pokeballCounts ?? {};
 
-        // Check immediate high-value catch before searching combat
+        // Check high-value / team-synergy catch before searching combat
         if (battle?.battleType === BattleType.WILD && fieldIndex === 0 && isCatchable) {
-          if ((counts[PokeballType.MASTER_BALL] ?? 0) > 0 && isBoss && (battle?.waveIndex ?? 1) >= 100) {
+          const wave = battle?.waveIndex ?? 1;
+          const catchEval = evaluateWildCatchValue(target, party, wave);
+          if ((counts[PokeballType.MASTER_BALL] ?? 0) > 0 && (isBoss || catchEval.score >= 115) && wave >= 100) {
             return {
               action: ACTION_RANGES.BALL_T0_START + 4,
               value: 99.9,
               top_actions: [{ action: ACTION_RANGES.BALL_T0_START + 4, prob: 1, label: "Ném Master Ball [BOSS]" }],
             };
           }
-          if (party.length < 6 && targetHpRatio <= 0.35 && !isBoss) {
+          if (catchEval.shouldCatch && (targetHpRatio <= 0.35 || catchEval.score >= 115) && !isBoss) {
             for (let b = 3; b >= 0; b--) {
               if ((counts[POKEBALL_TIERS[b]] ?? 0) > 0) {
                 return {
                   action: ACTION_RANGES.BALL_T0_START + b,
                   value: 15.0,
                   top_actions: [
-                    { action: ACTION_RANGES.BALL_T0_START + b, prob: 1, label: `Ném ${POKEBALL_NAMES[b]} [Catch]` },
+                    {
+                      action: ACTION_RANGES.BALL_T0_START + b,
+                      prob: 1,
+                      label: `Ném ${POKEBALL_NAMES[b]} [${catchEval.reason}]`,
+                    },
                   ],
                 };
               }
@@ -448,16 +548,22 @@ export function planOptimalAction(scene: BattleScene, phaseName: string, fieldIn
         const counts = scene.pokeballCounts ?? {};
         const targetBase = target === enemy1 ? ACTION_RANGES.BALL_T1_START : ACTION_RANGES.BALL_T0_START;
 
+        // Score catching wild Pokemon (Double-battle fallback path — uses same Team Synergy Evaluator)
         if (isCatchable) {
+          const wave = battle?.waveIndex ?? 1;
+          const catchEval = evaluateWildCatchValue(target, party, wave);
           for (let b = 0; b < POKEBALL_TIERS.length; b++) {
             const count = counts[POKEBALL_TIERS[b]] ?? 0;
             if (count <= 0) continue;
             const isMaster = POKEBALL_TIERS[b] === PokeballType.MASTER_BALL;
-            if (isMaster && isBoss && (battle?.waveIndex ?? 1) >= 100) {
+            if (isMaster && isBoss && wave >= 100) {
               candidates.push({ action: targetBase + b, score: 250, label: `Ném ${POKEBALL_NAMES[b]}` });
-            } else if (!isMaster && party.length < 6 && targetHpRatio <= 0.35 && !isBoss) {
-              // Catching a weakened wild mon when we still have empty team slots
-              candidates.push({ action: targetBase + b, score: 130 + b * 4, label: `Ném ${POKEBALL_NAMES[b]}` });
+            } else if (!isMaster && catchEval.shouldCatch && targetHpRatio <= 0.35 && !isBoss) {
+              candidates.push({
+                action: targetBase + b,
+                score: 130 + b * 4,
+                label: `Ném ${POKEBALL_NAMES[b]} [${catchEval.reason}]`,
+              });
             }
           }
         }
