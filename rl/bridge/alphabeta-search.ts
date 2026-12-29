@@ -1,0 +1,610 @@
+import type { BattleScene } from "#app/battle-scene";
+import { getTypeDamageMultiplier } from "#data/type";
+import { MoveCategory } from "#enums/move-category";
+import { PokemonType } from "#enums/pokemon-type";
+import { Stat } from "#enums/stat";
+import { StatusEffect } from "#enums/status-effect";
+import type { Pokemon } from "#field/pokemon";
+import { ACTION_RANGES } from "./protocol";
+
+const NUM_REGULAR_TYPES = 18;
+
+interface SimMove {
+  index: number;
+  name: string;
+  lowerName: string;
+  type: PokemonType;
+  category: MoveCategory;
+  power: number;
+  accuracy: number;
+  priority: number;
+  pp: number;
+  maxPp: number;
+  usable: boolean;
+}
+
+interface SimMon {
+  partyIndex: number;
+  name: string;
+  level: number;
+  hp: number;
+  maxHp: number;
+  types: PokemonType[];
+  stats: [number, number, number, number, number, number]; // HP, ATK, DEF, SPATK, SPDEF, SPD
+  stages: [number, number, number, number, number, number]; // dummy0, ATK, DEF, SPATK, SPDEF, SPD
+  status: StatusEffect;
+  seeded: boolean;
+  moves: SimMove[];
+}
+
+interface SimState {
+  playerParty: SimMon[];
+  enemyParty: SimMon[];
+  pActive: number;
+  eActive: number;
+  turns: number;
+  ppSpent: number;
+}
+
+export interface AlphaBetaCandidate {
+  action: number;
+  score: number;
+  label: string;
+}
+
+export interface AlphaBetaResult {
+  bestAction: number;
+  bestScore: number;
+  depthReached: number;
+  nodesSearched: number;
+  prunes: number;
+  candidates: AlphaBetaCandidate[];
+}
+
+const HEAL_MOVES = new Set([
+  "recover", "roost", "synthesis", "moonlight", "morning sun", "slack off",
+  "soft-boiled", "milk drink", "shore up", "rest", "strength sap",
+]);
+
+function stageMult(stage: number): number {
+  const s = Math.max(-6, Math.min(6, stage));
+  return s >= 0 ? (2 + s) / 2 : 2 / (2 - s);
+}
+
+function effStat(mon: SimMon, stat: Stat): number {
+  let v = mon.stats[stat] * stageMult(mon.stages[stat] ?? 0);
+  if (stat === Stat.SPD && mon.status === StatusEffect.PARALYSIS) v *= 0.5;
+  if (stat === Stat.ATK && mon.status === StatusEffect.BURN) v *= 0.5;
+  return Math.max(1, v);
+}
+
+function typeEff(atkType: PokemonType, defTypes: PokemonType[]): number {
+  if (atkType < 0 || atkType >= NUM_REGULAR_TYPES) return 1;
+  let mult = 1;
+  for (const t of defTypes) {
+    if (t >= 0 && t < NUM_REGULAR_TYPES) {
+      mult *= getTypeDamageMultiplier(atkType, t);
+    }
+  }
+  return mult;
+}
+
+function calcDamage(attacker: SimMon, move: SimMove, defender: SimMon): number {
+  if (move.category === MoveCategory.STATUS || move.power <= 0) return 0;
+  const eff = typeEff(move.type, defender.types);
+  if (eff <= 0) return 0;
+  const isPhys = move.category === MoveCategory.PHYSICAL;
+  const atk = effStat(attacker, isPhys ? Stat.ATK : Stat.SPATK);
+  const def = effStat(defender, isPhys ? Stat.DEF : Stat.SPDEF);
+  const stab = attacker.types.includes(move.type) ? 1.5 : 1.0;
+  const base = (((2 * attacker.level) / 5 + 2) * move.power * (atk / def)) / 50 + 2;
+  // Expected conservative damage (0.92 roll * accuracy)
+  return base * stab * eff * 0.92 * move.accuracy;
+}
+
+function cloneMon(m: SimMon): SimMon {
+  return {
+    ...m,
+    types: m.types, // immutable
+    stats: m.stats, // immutable
+    stages: [...m.stages] as [number, number, number, number, number, number],
+    moves: m.moves.map(mv => ({ ...mv })),
+  };
+}
+
+function cloneState(s: SimState): SimState {
+  return {
+    playerParty: s.playerParty.map(cloneMon),
+    enemyParty: s.enemyParty.map(cloneMon),
+    pActive: s.pActive,
+    eActive: s.eActive,
+    turns: s.turns,
+    ppSpent: s.ppSpent,
+  };
+}
+
+function snapshotMon(mon: Pokemon, partyIndex: number, checkUsable: boolean): SimMon {
+  const maxHp = Math.max(1, mon.getMaxHp?.() ?? mon.stats?.[Stat.HP] ?? 1);
+  const stagesRaw = (mon as any)?.summonData?.statStages as number[] | undefined;
+  const moves: SimMove[] = [];
+  const rawMoves = mon.getMoveset?.() ?? [];
+
+  for (let i = 0; i < Math.min(4, rawMoves.length); i++) {
+    const pm = rawMoves[i];
+    const mv = pm?.getMove?.();
+    if (!pm || !mv) continue;
+    let usable = true;
+    if (checkUsable) {
+      try {
+        usable = (mon as any).trySelectMove(i)[0];
+      } catch {
+        usable = true;
+      }
+    }
+    const maxPp = Math.max(1, pm.getMovePp?.() ?? mv.pp ?? 1);
+    const curPp = Math.max(0, maxPp - (pm.ppUsed ?? 0));
+    moves.push({
+      index: i,
+      name: String(mv.name ?? `Move ${i + 1}`),
+      lowerName: String(mv.name ?? "").toLowerCase(),
+      type: mv.type,
+      category: mv.category,
+      power: mv.power ?? 0,
+      accuracy: mv.accuracy > 0 ? Math.min(1, mv.accuracy / 100) : 1.0,
+      priority: mv.priority ?? 0,
+      pp: curPp,
+      maxPp,
+      usable,
+    });
+  }
+
+  return {
+    partyIndex,
+    name: mon.name ?? `Mon ${partyIndex + 1}`,
+    level: mon.level ?? 5,
+    hp: Math.max(0, mon.hp ?? 0),
+    maxHp,
+    types: [...(mon.getTypes?.() ?? [])],
+    stats: [
+      mon.stats?.[Stat.HP] ?? maxHp,
+      mon.stats?.[Stat.ATK] ?? 10,
+      mon.stats?.[Stat.DEF] ?? 10,
+      mon.stats?.[Stat.SPATK] ?? 10,
+      mon.stats?.[Stat.SPDEF] ?? 10,
+      mon.stats?.[Stat.SPD] ?? 10,
+    ],
+    stages: [
+      0,
+      stagesRaw?.[Stat.ATK] ?? 0,
+      stagesRaw?.[Stat.DEF] ?? 0,
+      stagesRaw?.[Stat.SPATK] ?? 0,
+      stagesRaw?.[Stat.SPDEF] ?? 0,
+      stagesRaw?.[Stat.SPD] ?? 0,
+    ],
+    status: mon.status?.effect ?? StatusEffect.NONE,
+    seeded: false,
+    moves,
+  };
+}
+
+function buildInitialState(scene: BattleScene): SimState | null {
+  const playerPartyRaw = scene.getPlayerParty?.() ?? [];
+  const enemyPartyRaw = scene.getEnemyParty?.() ?? scene.getEnemyField?.() ?? [];
+  const pField0 = scene.getPlayerField?.()?.[0];
+  const eField0 = scene.getEnemyField?.()?.[0];
+
+  if (!pField0 || !eField0 || pField0.isFainted() || eField0.isFainted()) {
+    return null;
+  }
+
+  const playerParty = playerPartyRaw.slice(0, 6).map((m, idx) => snapshotMon(m, idx, m === pField0));
+  const enemyParty = enemyPartyRaw.slice(0, 6).map((m, idx) => snapshotMon(m, idx, false));
+
+  const pActive = Math.max(0, playerPartyRaw.indexOf(pField0));
+  const eActive = Math.max(0, enemyPartyRaw.indexOf(eField0));
+
+  return {
+    playerParty,
+    enemyParty,
+    pActive,
+    eActive,
+    turns: 0,
+    ppSpent: 0,
+  };
+}
+
+function clampStage(v: number): number {
+  return Math.max(-6, Math.min(6, v));
+}
+
+function applyMoveEffect(attacker: SimMon, move: SimMove, defender: SimMon): void {
+  if (move.pp > 0) move.pp--;
+
+  if (move.category !== MoveCategory.STATUS && move.power > 0) {
+    const dmg = calcDamage(attacker, move, defender);
+    defender.hp = Math.max(0, defender.hp - dmg);
+    return;
+  }
+
+  const n = move.lowerName;
+  if (HEAL_MOVES.has(n)) {
+    attacker.hp = Math.min(attacker.maxHp, attacker.hp + attacker.maxHp * 0.5);
+  } else if (n === "swords dance") {
+    attacker.stages[Stat.ATK] = clampStage(attacker.stages[Stat.ATK] + 2);
+  } else if (n === "dragon dance" || n === "victory dance") {
+    attacker.stages[Stat.ATK] = clampStage(attacker.stages[Stat.ATK] + 1);
+    attacker.stages[Stat.SPD] = clampStage(attacker.stages[Stat.SPD] + 1);
+  } else if (n === "quiver dance") {
+    attacker.stages[Stat.SPATK] = clampStage(attacker.stages[Stat.SPATK] + 1);
+    attacker.stages[Stat.SPDEF] = clampStage(attacker.stages[Stat.SPDEF] + 1);
+    attacker.stages[Stat.SPD] = clampStage(attacker.stages[Stat.SPD] + 1);
+  } else if (n === "nasty plot") {
+    attacker.stages[Stat.SPATK] = clampStage(attacker.stages[Stat.SPATK] + 2);
+  } else if (n === "calm mind") {
+    attacker.stages[Stat.SPATK] = clampStage(attacker.stages[Stat.SPATK] + 1);
+    attacker.stages[Stat.SPDEF] = clampStage(attacker.stages[Stat.SPDEF] + 1);
+  } else if (n === "bulk up" || n === "coil") {
+    attacker.stages[Stat.ATK] = clampStage(attacker.stages[Stat.ATK] + 1);
+    attacker.stages[Stat.DEF] = clampStage(attacker.stages[Stat.DEF] + 1);
+  } else if (n === "shell smash") {
+    attacker.stages[Stat.ATK] = clampStage(attacker.stages[Stat.ATK] + 2);
+    attacker.stages[Stat.SPATK] = clampStage(attacker.stages[Stat.SPATK] + 2);
+    attacker.stages[Stat.SPD] = clampStage(attacker.stages[Stat.SPD] + 2);
+    attacker.stages[Stat.DEF] = clampStage(attacker.stages[Stat.DEF] - 1);
+    attacker.stages[Stat.SPDEF] = clampStage(attacker.stages[Stat.SPDEF] - 1);
+  } else if (n === "growl") {
+    defender.stages[Stat.ATK] = clampStage(defender.stages[Stat.ATK] - 1);
+  } else if (n === "tail whip" || n === "leer") {
+    defender.stages[Stat.DEF] = clampStage(defender.stages[Stat.DEF] - 1);
+  } else if (n === "leech seed") {
+    defender.seeded = true;
+  } else if (n === "will-o-wisp" && defender.status === StatusEffect.NONE) {
+    defender.status = StatusEffect.BURN;
+  } else if ((n === "thunder wave" || n === "glare") && defender.status === StatusEffect.NONE) {
+    defender.status = StatusEffect.PARALYSIS;
+  } else if ((n === "spore" || n === "sleep powder") && defender.status === StatusEffect.NONE) {
+    defender.status = StatusEffect.SLEEP;
+  } else if (n === "toxic" && defender.status === StatusEffect.NONE) {
+    defender.status = StatusEffect.TOXIC;
+  }
+}
+
+function pickBestAutoReplacement(party: SimMon[], activeIdx: number, opponent: SimMon): number {
+  let bestIdx = -1;
+  let bestScore = -Infinity;
+  for (let i = 0; i < party.length; i++) {
+    if (i === activeIdx || party[i].hp <= 0) continue;
+    const m = party[i];
+    let bestDmgRatio = 0;
+    for (const mv of m.moves) {
+      if (mv.power > 0 && mv.pp > 0) {
+        bestDmgRatio = Math.max(bestDmgRatio, calcDamage(m, mv, opponent) / Math.max(1, opponent.hp));
+      }
+    }
+    let worstEnemyRatio = 0;
+    for (const emv of opponent.moves) {
+      if (emv.power > 0) {
+        worstEnemyRatio = Math.max(worstEnemyRatio, calcDamage(opponent, emv, m) / Math.max(1, m.hp));
+      }
+    }
+    const score = Math.min(2, bestDmgRatio) * 100 - Math.min(2, worstEnemyRatio) * 80 + (m.hp / m.maxHp) * 20;
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
+/**
+ * Simulate one full simultaneous turn in the Mini Battle Simulator.
+ * `pAction`: 0..3 = move index, 8..13 = switch to party slot `pAction - 8`.
+ * `eMoveIdx`: 0..3 = enemy move index.
+ */
+function simulateTurn(state: SimState, pAction: number, eMoveIdx: number): SimState {
+  const next = cloneState(state);
+  next.turns++;
+
+  let pMon = next.playerParty[next.pActive];
+  let eMon = next.enemyParty[next.eActive];
+  const eMove = eMon.moves[eMoveIdx];
+
+  const isPlayerSwitch = pAction >= ACTION_RANGES.SWITCH_START && pAction < ACTION_RANGES.BALL_T0_START;
+  if (isPlayerSwitch) {
+    const newSlot = pAction - ACTION_RANGES.SWITCH_START;
+    if (newSlot >= 0 && newSlot < next.playerParty.length && next.playerParty[newSlot].hp > 0) {
+      pMon.stages = [0, 0, 0, 0, 0, 0];
+      next.pActive = newSlot;
+      pMon = next.playerParty[next.pActive];
+    }
+    // Enemy gets a free hit on the switched-in Pokemon
+    if (eMove && eMon.hp > 0 && pMon.hp > 0) {
+      if (eMon.status !== StatusEffect.SLEEP) {
+        applyMoveEffect(eMon, eMove, pMon);
+      }
+    }
+  } else {
+    const pMove = pMon.moves[pAction];
+    if (pMove) {
+      next.ppSpent += pMove.maxPp <= 10 ? 1.5 : 1.0; // slight preference to conserve low-PP moves
+    }
+    const pPrio = pMove?.priority ?? 0;
+    const ePrio = eMove?.priority ?? 0;
+    const pFirst = pPrio !== ePrio ? pPrio > ePrio : effStat(pMon, Stat.SPD) >= effStat(eMon, Stat.SPD);
+
+    if (pFirst) {
+      if (pMove && pMon.hp > 0 && eMon.hp > 0 && pMon.status !== StatusEffect.SLEEP) {
+        applyMoveEffect(pMon, pMove, eMon);
+      }
+      if (eMove && eMon.hp > 0 && pMon.hp > 0 && eMon.status !== StatusEffect.SLEEP) {
+        applyMoveEffect(eMon, eMove, pMon);
+      }
+    } else {
+      if (eMove && eMon.hp > 0 && pMon.hp > 0 && eMon.status !== StatusEffect.SLEEP) {
+        applyMoveEffect(eMon, eMove, pMon);
+      }
+      if (pMove && pMon.hp > 0 && eMon.hp > 0 && pMon.status !== StatusEffect.SLEEP) {
+        applyMoveEffect(pMon, pMove, eMon);
+      }
+    }
+  }
+
+  // End-of-turn residual damage (Leech Seed, Burn, Poison)
+  if (pMon.hp > 0 && eMon.hp > 0) {
+    if (eMon.seeded) {
+      const drain = eMon.maxHp / 8;
+      eMon.hp = Math.max(0, eMon.hp - drain);
+      pMon.hp = Math.min(pMon.maxHp, pMon.hp + drain);
+    }
+    if (eMon.status === StatusEffect.BURN || eMon.status === StatusEffect.POISON || eMon.status === StatusEffect.TOXIC) {
+      eMon.hp = Math.max(0, eMon.hp - eMon.maxHp / 8);
+    }
+    if (pMon.status === StatusEffect.BURN || pMon.status === StatusEffect.POISON || pMon.status === StatusEffect.TOXIC) {
+      pMon.hp = Math.max(0, pMon.hp - pMon.maxHp / 8);
+    }
+  }
+
+  // Free switch-in on faint (captures tactical sacrifice / free switch!)
+  if (eMon.hp <= 0) {
+    const nextE = next.enemyParty.findIndex(m => m.hp > 0);
+    if (nextE >= 0) next.eActive = nextE;
+  }
+  if (pMon.hp <= 0) {
+    const curE = next.enemyParty[next.eActive];
+    const nextP = pickBestAutoReplacement(next.playerParty, next.pActive, curE);
+    if (nextP >= 0) next.pActive = nextP;
+  }
+
+  return next;
+}
+
+function isTerminal(state: SimState): { done: boolean; playerWon: boolean } {
+  const pAlive = state.playerParty.some(m => m.hp > 0);
+  const eAlive = state.enemyParty.some(m => m.hp > 0);
+  if (!eAlive) return { done: true, playerWon: true };
+  if (!pAlive) return { done: true, playerWon: false };
+  return { done: false, playerWon: false };
+}
+
+/**
+ * Static state evaluation:
+ * Maximizes winning, remaining player HP%, alive teammates, speed (fewest turns), and PP conservation.
+ */
+function evaluateState(state: SimState): number {
+  let pHpSum = 0;
+  let pAlive = 0;
+  for (const m of state.playerParty) {
+    if (m.hp > 0) {
+      pAlive++;
+      pHpSum += m.hp / m.maxHp;
+    }
+  }
+  let eHpSum = 0;
+  let eAlive = 0;
+  for (const m of state.enemyParty) {
+    if (m.hp > 0) {
+      eAlive++;
+      eHpSum += m.hp / m.maxHp;
+    }
+  }
+
+  if (eAlive === 0) {
+    // Victory: heavily reward remaining HP, alive count, fewest turns, and least PP spent!
+    return 10000 + pHpSum * 450 + pAlive * 220 - state.turns * 35 - state.ppSpent * 6;
+  }
+  if (pAlive === 0) {
+    // Defeat: prefer having dealt more damage at least
+    return -10000 - eHpSum * 200 - eAlive * 150;
+  }
+
+  const pActive = state.playerParty[state.pActive];
+  const setupBonus =
+    pActive && pActive.hp / pActive.maxHp > 0.4
+      ? Math.max(0, pActive.stages[Stat.ATK]) * 25 +
+        Math.max(0, pActive.stages[Stat.SPATK]) * 25 +
+        Math.max(0, pActive.stages[Stat.SPD]) * 20
+      : 0;
+
+  return (
+    pHpSum * 420 +
+    pAlive * 220 -
+    eHpSum * 420 -
+    eAlive * 240 +
+    setupBonus -
+    state.turns * 22 -
+    state.ppSpent * 4
+  );
+}
+
+/**
+ * Generate and order candidate player actions (Move Ordering: best moves first for maximum Alpha-Beta cutoffs!).
+ */
+function getOrderedPlayerActions(state: SimState, allowSwitch: boolean): Array<{ action: number; label: string; hint: number }> {
+  const pMon = state.playerParty[state.pActive];
+  const eMon = state.enemyParty[state.eActive];
+  const actions: Array<{ action: number; label: string; hint: number }> = [];
+
+  for (const mv of pMon.moves) {
+    if (!mv.usable || mv.pp <= 0) continue;
+    let hint = 0;
+    let tag = "";
+    if (mv.category !== MoveCategory.STATUS && mv.power > 0) {
+      const dmg = calcDamage(pMon, mv, eMon);
+      const ratio = dmg / Math.max(1, eMon.hp);
+      if (ratio >= 1.0) {
+        hint = 200 + mv.accuracy * 20 + (mv.pp / mv.maxPp) * 10;
+        tag = " [OHKO]";
+      } else {
+        hint = ratio * 150;
+        tag = ` [~${Math.min(100, Math.round(ratio * 100))}%]`;
+      }
+    } else if (HEAL_MOVES.has(mv.lowerName)) {
+      hint = pMon.hp / pMon.maxHp < 0.5 ? 90 : -30;
+    } else {
+      hint = 25;
+    }
+    actions.push({ action: mv.index, label: `${mv.name}${tag}`, hint });
+  }
+
+  if (allowSwitch) {
+    for (let i = 0; i < state.playerParty.length; i++) {
+      if (i === state.pActive || state.playerParty[i].hp <= 0) continue;
+      actions.push({
+        action: ACTION_RANGES.SWITCH_START + i,
+        label: `Đổi → ${state.playerParty[i].name}`,
+        hint: 10,
+      });
+    }
+  }
+
+  actions.sort((a, b) => b.hint - a.hint);
+  return actions;
+}
+
+/**
+ * Order enemy moves by highest expected damage first (tightens Beta bound immediately!).
+ */
+function getOrderedEnemyMoves(state: SimState): number[] {
+  const pMon = state.playerParty[state.pActive];
+  const eMon = state.enemyParty[state.eActive];
+  const scored = eMon.moves.map((mv, idx) => ({
+    idx,
+    dmg: mv.power > 0 ? calcDamage(eMon, mv, pMon) : 1,
+  }));
+  scored.sort((a, b) => b.dmg - a.dmg);
+  // Keep top 2–3 most threatening enemy moves to keep branching tight while remaining defensively sound
+  return scored.slice(0, 3).map(s => s.idx);
+}
+
+/**
+ * Stockfish-style Iterative Deepening Minimax with Alpha-Beta Pruning & Move Ordering.
+ * Runs in <= `timeBudgetMs` (default 20ms) up to `maxDepth` (default 3–4 full turns = 6–8 plies).
+ */
+export function runAlphaBetaSearch(
+  scene: BattleScene,
+  canSwitch: boolean,
+  maxDepth = 3,
+  timeBudgetMs = 20,
+  maxNodes = 3500,
+): AlphaBetaResult | null {
+  const rootState = buildInitialState(scene);
+  if (!rootState) return null;
+
+  const rootActions = getOrderedPlayerActions(rootState, canSwitch);
+  if (rootActions.length === 0) return null;
+
+  const startTime = Date.now();
+  let nodesSearched = 0;
+  let prunes = 0;
+  let timedOut = false;
+
+  function searchMax(state: SimState, depth: number, alpha: number, beta: number): number {
+    nodesSearched++;
+    if (nodesSearched >= maxNodes || (nodesSearched % 64 === 0 && Date.now() - startTime >= timeBudgetMs)) {
+      timedOut = true;
+      return evaluateState(state);
+    }
+
+    const term = isTerminal(state);
+    if (term.done || depth <= 0) {
+      return evaluateState(state);
+    }
+
+    const pActions = getOrderedPlayerActions(state, depth >= 2);
+    const eMoves = getOrderedEnemyMoves(state);
+    if (pActions.length === 0) return evaluateState(state);
+
+    let bestVal = -Infinity;
+    for (const pa of pActions) {
+      // Min node: enemy picks worst-case counter move against our chosen action
+      let worstForPlayer = Infinity;
+      for (const emIdx of eMoves.length > 0 ? eMoves : [-1]) {
+        const nextState = simulateTurn(state, pa.action, emIdx);
+        const val = searchMax(nextState, depth - 1, alpha, Math.min(beta, worstForPlayer));
+        if (val < worstForPlayer) worstForPlayer = val;
+        if (worstForPlayer <= alpha) {
+          prunes++;
+          break; // Alpha cutoff!
+        }
+        if (timedOut) break;
+      }
+      if (worstForPlayer > bestVal) bestVal = worstForPlayer;
+      if (bestVal > alpha) alpha = bestVal;
+      if (alpha >= beta) {
+        prunes++;
+        break; // Beta cutoff!
+      }
+      if (timedOut) break;
+    }
+
+    return bestVal;
+  }
+
+  let bestDepthReached = 0;
+  let bestCandidates: AlphaBetaCandidate[] = rootActions.map(a => ({
+    action: a.action,
+    score: a.hint,
+    label: a.label,
+  }));
+
+  // Iterative Deepening: depth 1 -> 2 -> 3 (use previous depth ordering to maximize Alpha-Beta pruning!)
+  for (let depth = 1; depth <= maxDepth; depth++) {
+    const iterCandidates: AlphaBetaCandidate[] = [];
+    let alpha = -Infinity;
+    const eMoves = getOrderedEnemyMoves(rootState);
+
+    for (const cand of bestCandidates) {
+      let worstForPlayer = Infinity;
+      for (const emIdx of eMoves.length > 0 ? eMoves : [-1]) {
+        const nextState = simulateTurn(rootState, cand.action, emIdx);
+        const val = searchMax(nextState, depth - 1, alpha, worstForPlayer);
+        if (val < worstForPlayer) worstForPlayer = val;
+        if (worstForPlayer <= alpha) {
+          prunes++;
+          break; // Alpha cutoff at root!
+        }
+        if (timedOut) break;
+      }
+      if (timedOut) break;
+      iterCandidates.push({ action: cand.action, score: worstForPlayer, label: cand.label });
+      if (worstForPlayer > alpha) alpha = worstForPlayer;
+    }
+
+    if (!timedOut && iterCandidates.length === bestCandidates.length) {
+      iterCandidates.sort((a, b) => b.score - a.score);
+      bestCandidates = iterCandidates;
+      bestDepthReached = depth;
+    } else {
+      break;
+    }
+  }
+
+  return {
+    bestAction: bestCandidates[0].action,
+    bestScore: bestCandidates[0].score,
+    depthReached: bestDepthReached,
+    nodesSearched,
+    prunes,
+    candidates: bestCandidates,
+  };
+}

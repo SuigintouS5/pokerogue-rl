@@ -8,6 +8,7 @@ import { PokemonType } from "#enums/pokemon-type";
 import { Stat } from "#enums/stat";
 import { StatusEffect } from "#enums/status-effect";
 import type { EnemyPokemon, PlayerPokemon, Pokemon } from "#field/pokemon";
+import { runAlphaBetaSearch } from "./alphabeta-search";
 import { ACTION_RANGES, type RlInferenceResponse } from "./protocol";
 
 const NUM_REGULAR_TYPES = 18;
@@ -260,6 +261,58 @@ export function planOptimalAction(scene: BattleScene, phaseName: string, fieldIn
     const aliveEnemies = [enemy0, enemy1].filter((e): e is EnemyPokemon => Boolean(e && !e.isFainted()));
 
     if (actingMon && aliveEnemies.length > 0) {
+      // Stockfish-style Multi-Turn Alpha-Beta Pruning Search for all 1v1 Single Battles (Wild, Trainer, Rival, Boss)
+      if (!battle?.double && aliveEnemies.length === 1) {
+        const target = aliveEnemies[0];
+        const targetHpRatio = Math.max(0, target.hp) / Math.max(1, target.getMaxHp?.() ?? 1);
+        const isBoss = Boolean((target as any).isBoss?.());
+        const isCatchable = (target as any).isCatchable?.() !== false;
+        const counts = scene.pokeballCounts ?? {};
+
+        // Check immediate high-value catch before searching combat
+        if (battle?.battleType === BattleType.WILD && fieldIndex === 0 && isCatchable) {
+          if ((counts[PokeballType.MASTER_BALL] ?? 0) > 0 && isBoss && (battle?.waveIndex ?? 1) >= 100) {
+            return {
+              action: ACTION_RANGES.BALL_T0_START + 4,
+              value: 99.9,
+              top_actions: [{ action: ACTION_RANGES.BALL_T0_START + 4, prob: 1, label: "Ném Master Ball [BOSS]" }],
+            };
+          }
+          if (party.length < 6 && targetHpRatio <= 0.35 && !isBoss) {
+            for (let b = 3; b >= 0; b--) {
+              if ((counts[POKEBALL_TIERS[b]] ?? 0) > 0) {
+                return {
+                  action: ACTION_RANGES.BALL_T0_START + b,
+                  value: 15.0,
+                  top_actions: [
+                    { action: ACTION_RANGES.BALL_T0_START + b, prob: 1, label: `Ném ${POKEBALL_NAMES[b]} [Catch]` },
+                  ],
+                };
+              }
+            }
+          }
+        }
+
+        const canSwitch = actingMon.canSwitch?.() ?? true;
+        const ab = runAlphaBetaSearch(scene, canSwitch, 3, 20, 3500);
+        if (ab && ab.candidates.length > 0) {
+          const top3 = ab.candidates.slice(0, 3);
+          const maxS = top3[0].score;
+          const exps = top3.map(c => Math.exp(Math.max(-20, (c.score - maxS) / 150)));
+          const sumExp = exps.reduce((a, b) => a + b, 0) || 1;
+          const statsTag = ` (d${ab.depthReached}·${ab.prunes}✂)`;
+          return {
+            action: ab.bestAction,
+            value: Math.round(ab.bestScore) / 100,
+            top_actions: top3.map((c, idx) => ({
+              action: c.action,
+              prob: Math.round((exps[idx] / sumExp) * 1000) / 1000,
+              label: idx === 0 ? `${c.label}${statsTag}` : c.label,
+            })),
+          };
+        }
+      }
+
       const mySpeed = getEffectiveStatValue(actingMon, Stat.SPD);
       const myHpRatio = Math.max(0, actingMon.hp) / Math.max(1, actingMon.getMaxHp?.() ?? 1);
       const actingMoves = actingMon.getMoveset?.() ?? [];
