@@ -86,6 +86,7 @@ export interface RlStepResponse {
     unlocked_starters?: number;
     unlocked_egg_moves?: number;
     eggs_pulled?: number;
+    chosen_action?: number;
   };
 }
 

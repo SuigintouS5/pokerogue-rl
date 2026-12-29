@@ -5,15 +5,11 @@ import { getPlayerShopModifierTypeOptionsForWave } from "#modifiers/modifier-typ
 import { executeAction } from "../rl/bridge/action-executor";
 import { countMetaStats, type GachaMachineName, runAutoGacha } from "../rl/bridge/auto-gacha";
 import { ACTION_RANGES, type RlInferenceResponse } from "../rl/bridge/protocol";
-import { pickSmartShopAction } from "../rl/bridge/smart-shop";
+import { pickSmartShopAction, pickWeakestPartySlotToRelease } from "../rl/bridge/smart-shop";
 import { type DecisionContext, encodeState } from "../rl/bridge/state-encoder";
 import { planOptimalAction } from "../rl/bridge/tactical-planner";
 
-const DECISION_PHASES = new Set([
-  "CommandPhase",
-  "SwitchPhase",
-  "LearnMovePhase",
-]);
+const DECISION_PHASES = new Set(["CommandPhase", "SwitchPhase", "LearnMovePhase"]);
 
 /**
  * Browser Playback Bridge & HUD Overlay.
@@ -153,7 +149,9 @@ export function installRlBrowserBridge(): void {
         try {
           const pred = JSON.parse(String(evt.data)) as RlInferenceResponse;
           const scene = globalScene;
-          if (!scene || paused) return;
+          if (!scene || paused) {
+            return;
+          }
           const phase = scene.phaseManager?.getCurrentPhase();
           const wave = scene.currentBattle?.waveIndex ?? 1;
           renderPrediction(wave, phase?.phaseName ?? "-", pred);
@@ -190,7 +188,9 @@ export function installRlBrowserBridge(): void {
     }
 
     const phase = scene.phaseManager.getCurrentPhase();
-    if (!phase) return;
+    if (!phase) {
+      return;
+    }
 
     const wave = scene.currentBattle?.waveIndex ?? 1;
     if (wave !== lastWave) {
@@ -220,11 +220,15 @@ export function installRlBrowserBridge(): void {
       const party = scene.getPlayerParty?.() ?? [];
       const filter = partyHandler?.pokemonFilter;
       let bestIdx = -1;
-      let bestScore = -Infinity;
+      let bestScore = Number.NEGATIVE_INFINITY;
       for (let i = 0; i < party.length; i++) {
         const mon = party[i];
-        if (!mon) continue;
-        if (typeof filter === "function" && filter(mon) !== null) continue;
+        if (!mon) {
+          continue;
+        }
+        if (typeof filter === "function" && filter(mon) !== null) {
+          continue;
+        }
         const maxHp = Math.max(1, mon.getMaxHp?.() ?? 1);
         const hpRatio = mon.hp / maxHp;
         const score = mon.isFainted() ? 100 - i : (1 - hpRatio) * 10 - i * 0.1;
@@ -268,10 +272,23 @@ export function installRlBrowserBridge(): void {
       return;
     }
 
-    // Auto-handle post-capture prompts (full party option select, nickname confirm, IVs / Pokedex messages)
+    // Auto-handle post-capture prompts (full party 6/6 release replacement, nickname confirm, IVs / Pokedex messages)
     if (phaseName === "AttemptCapturePhase") {
+      if (uiMode === UiMode.PARTY) {
+        const partyHandler = scene.ui.handlers[UiMode.PARTY] as any;
+        const party = scene.getPlayerParty?.() ?? [];
+        const releaseIdx = pickWeakestPartySlotToRelease(party);
+        if (typeof partyHandler?.selectCallback === "function") {
+          const cb = partyHandler.selectCallback;
+          partyHandler.selectCallback = null;
+          cb(releaseIdx, 0);
+          return;
+        }
+      }
       if (uiMode === UiMode.OPTION_SELECT || uiMode === UiMode.CONFIRM) {
-        scene.ui?.processInput(Button.CANCEL);
+        const party = scene.getPlayerParty?.() ?? [];
+        // If party is full (6/6), accept replacing the weakest member; otherwise skip nickname
+        scene.ui?.processInput(party.length >= 6 ? Button.ACTION : Button.CANCEL);
         return;
       }
       if (uiMode === UiMode.MESSAGE) {
@@ -282,12 +299,12 @@ export function installRlBrowserBridge(): void {
 
     // Auto-advance egg hatching / evolution / biome / mystery encounter prompts when RL is active
     if (
-      phaseName === "EggHatchPhase" ||
-      phaseName === "EggLapsePhase" ||
-      phaseName === "EggSummaryPhase" ||
-      phaseName === "EvolutionPhase" ||
-      phaseName === "EndEvolutionPhase" ||
-      phaseName === "SelectBiomePhase"
+      phaseName === "EggHatchPhase"
+      || phaseName === "EggLapsePhase"
+      || phaseName === "EggSummaryPhase"
+      || phaseName === "EvolutionPhase"
+      || phaseName === "EndEvolutionPhase"
+      || phaseName === "SelectBiomePhase"
     ) {
       scene.ui?.processInput(Button.ACTION);
       return;
@@ -312,11 +329,21 @@ export function installRlBrowserBridge(): void {
     }
 
     // Wait until UI actually entered the interactive mode for this phase
-    if (phaseName === "CommandPhase" && uiMode !== UiMode.COMMAND && uiMode !== UiMode.FIGHT) return;
-    if (phaseName === "SwitchPhase" && uiMode !== UiMode.PARTY) return;
-    if (phaseName === "CheckSwitchPhase" && uiMode !== UiMode.CONFIRM) return;
-    if (phaseName === "SelectModifierPhase" && uiMode !== UiMode.MODIFIER_SELECT) return;
-    if (phaseName === "LearnMovePhase" && uiMode !== UiMode.CONFIRM && uiMode !== UiMode.SUMMARY) return;
+    if (phaseName === "CommandPhase" && uiMode !== UiMode.COMMAND && uiMode !== UiMode.FIGHT) {
+      return;
+    }
+    if (phaseName === "SwitchPhase" && uiMode !== UiMode.PARTY) {
+      return;
+    }
+    if (phaseName === "CheckSwitchPhase" && uiMode !== UiMode.CONFIRM) {
+      return;
+    }
+    if (phaseName === "SelectModifierPhase" && uiMode !== UiMode.MODIFIER_SELECT) {
+      return;
+    }
+    if (phaseName === "LearnMovePhase" && uiMode !== UiMode.CONFIRM && uiMode !== UiMode.SUMMARY) {
+      return;
+    }
 
     const fieldIndex = (phase as any).getFieldIndex?.() ?? (phase as any).fieldIndex ?? 0;
     const key = `${wave}:${phaseName}:${fieldIndex}:${scene.currentBattle?.turn ?? 0}:${uiMode}`;
@@ -342,9 +369,7 @@ export function installRlBrowserBridge(): void {
         ? getPlayerShopModifierTypeOptionsForWave(scene.currentBattle.waveIndex, scene.getWaveMoneyAmount?.(1) ?? 0)
         : [];
       ctx.rerollCost =
-        typeof (phase as any).getRerollCost === "function"
-          ? (phase as any).getRerollCost(scene.lockModifierTiers)
-          : -1;
+        typeof (phase as any).getRerollCost === "function" ? (phase as any).getRerollCost(scene.lockModifierTiers) : -1;
     } else if (phaseName === "LearnMovePhase") {
       ctx.learnMoveId = (phase as any).moveId;
       ctx.learnMovePokemon = (phase as any).getPokemon?.();

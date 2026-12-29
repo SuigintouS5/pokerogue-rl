@@ -1,6 +1,3 @@
-import fs from "node:fs";
-import net from "node:net";
-import path from "node:path";
 import { BattleScene } from "#app/battle-scene";
 import { getGameMode } from "#app/game-mode";
 import { settings } from "#app/global-settings-manager";
@@ -14,7 +11,9 @@ import { getPlayerShopModifierTypeOptionsForWave } from "#modifiers/modifier-typ
 import { SelectStarterPhase } from "#phases/select-starter-phase";
 import { GameManager } from "#test/framework/game-manager";
 import { PromptHandler } from "#test/helpers/prompt-handler";
-import { generateStarters } from "#test/utils/game-manager-utils";
+import fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
 import Phaser from "phaser";
 import { test, vi } from "vitest";
 import { executeAction } from "./action-executor";
@@ -28,21 +27,19 @@ import {
   snapshotMetaProgression,
 } from "./auto-gacha";
 import { ACTION_COUNT, ACTION_RANGES, type RlRequest, type RlResetRequest, type RlStepResponse } from "./protocol";
-import { pickSmartShopAction } from "./smart-shop";
+import { pickSmartShopAction, pickWeakestPartySlotToRelease } from "./smart-shop";
 import { type DecisionContext, encodeState } from "./state-encoder";
 import { planOptimalAction } from "./tactical-planner";
 
 // v3: PPO focuses 100% on Battle (CommandPhase), Forced Switch (SwitchPhase), and LearnMovePhase.
 // CheckSwitchPhase is eliminated via BattleStyle.SET, and SelectModifierPhase is handled by Smart Shop Engine.
-const DECISION_PHASES = new Set([
-  "CommandPhase",
-  "SwitchPhase",
-  "LearnMovePhase",
-]);
+const DECISION_PHASES = new Set(["CommandPhase", "SwitchPhase", "LearnMovePhase"]);
 
 const DEFAULT_STARTERS = [SpeciesId.BULBASAUR, SpeciesId.CHARMANDER, SpeciesId.SQUIRTLE];
 const ORIGINAL_RAND_BATTLE_SEED_INT = BattleScene.prototype.randBattleSeedInt;
-const BOSS_WAVES = new Set([8, 10, 20, 25, 30, 40, 50, 55, 60, 70, 80, 90, 95, 100, 110, 120, 130, 140, 145, 150, 160, 170, 180, 190, 195, 200]);
+const BOSS_WAVES = new Set([
+  8, 10, 20, 25, 30, 40, 50, 55, 60, 70, 80, 90, 95, 100, 110, 120, 130, 140, 145, 150, 160, 170, 180, 190, 195, 200,
+]);
 
 interface RewardSnapshot {
   wave: number;
@@ -80,12 +77,16 @@ class HeadlessPokeRogueSession {
     const party = scene.getPlayerParty?.() ?? [];
     const enemies = scene.getEnemyField?.() ?? [];
     const playerHpSum = party.reduce((acc, p) => {
-      if (!p) return acc;
+      if (!p) {
+        return acc;
+      }
       const maxHp = Math.max(1, p.getMaxHp?.() ?? 1);
       return acc + Math.max(0, p.hp) / maxHp;
     }, 0);
     const enemyHpSum = enemies.reduce((acc, e) => {
-      if (!e) return acc;
+      if (!e) {
+        return acc;
+      }
       const maxHp = Math.max(1, e.getMaxHp?.() ?? 1);
       return acc + Math.max(0, e.hp) / maxHp;
     }, 0);
@@ -103,7 +104,7 @@ class HeadlessPokeRogueSession {
 
   private computeStepReward(
     curr: RewardSnapshot,
-    terminated: boolean,
+    _terminated: boolean,
     won: boolean,
     truncated: boolean,
     prevPhaseName: string,
@@ -113,16 +114,16 @@ class HeadlessPokeRogueSession {
       return 0;
     }
     const prev = this.prevSnap;
-    let reward = -0.05; // clear step penalty to discourage useless status/Growl spam when damaging moves exist
+    let reward = -0.03; // mild step penalty to encourage fast wave clears without pushing V(s) negative
 
     // Penalize voluntary mid-battle switching in CommandPhase to eliminate aimless switch loops
     // (forced switches in SwitchPhase after a faint are NOT penalized)
     if (
-      prevPhaseName === "CommandPhase" &&
-      action >= ACTION_RANGES.SWITCH_START &&
-      action < ACTION_RANGES.BALL_T0_START
+      prevPhaseName === "CommandPhase"
+      && action >= ACTION_RANGES.SWITCH_START
+      && action < ACTION_RANGES.BALL_T0_START
     ) {
-      reward -= 0.15;
+      reward -= 0.12;
     }
 
     if (curr.wave > prev.wave) {
@@ -138,11 +139,11 @@ class HeadlessPokeRogueSession {
       // Within the same wave: sharp dense HP & KO shaping so optimal damaging/OHKO moves dominate
       const enemyHpDelta = Math.max(0, prev.enemyHpSum - curr.enemyHpSum);
       const playerHpDelta = Math.max(0, prev.playerHpSum - curr.playerHpSum);
-      reward += 0.8 * enemyHpDelta - 0.35 * playerHpDelta;
+      reward += 0.8 * enemyHpDelta - 0.3 * playerHpDelta;
 
       const enemyKos = Math.max(0, prev.enemyAlive - curr.enemyAlive);
       const playerFaints = Math.max(0, prev.playerAlive - curr.playerAlive);
-      reward += 1.5 * enemyKos - 1.0 * playerFaints;
+      reward += 1.5 * enemyKos - 0.8 * playerFaints;
     }
 
     // Reward leveling up (encourages fighting & EXP gain)
@@ -155,12 +156,12 @@ class HeadlessPokeRogueSession {
       reward += 0.8;
     }
 
+    // Positive-value RL shaping: NO negative Game Over cliff (-5.0 caused V(s) < 0 & Growl stalling!)
+    // Dying simply ends future positive wave rewards (0.0 terminal reward).
     if (won) {
       reward += 50.0;
-    } else if (terminated) {
-      reward -= 5.0;
     } else if (truncated) {
-      reward -= 2.0;
+      reward -= 0.5;
     }
 
     return reward;
@@ -189,11 +190,15 @@ class HeadlessPokeRogueSession {
       const partyUiMode = partyHandler?.partyUiMode;
 
       let bestIdx = -1;
-      let bestScore = -Infinity;
+      let bestScore = Number.NEGATIVE_INFINITY;
       for (let i = 0; i < party.length; i++) {
         const mon = party[i];
-        if (!mon) continue;
-        if (typeof filter === "function" && filter(mon) !== null) continue;
+        if (!mon) {
+          continue;
+        }
+        if (typeof filter === "function" && filter(mon) !== null) {
+          continue;
+        }
         const maxHp = Math.max(1, mon.getMaxHp?.() ?? 1);
         const hpRatio = mon.hp / maxHp;
         // Prefer fainted mons for revives, most injured for heals, otherwise lead mon
@@ -216,6 +221,26 @@ class HeadlessPokeRogueSession {
       }
     }
 
+    // Full 6/6 party capture replacement in AttemptCapturePhase: release weakest/lowest-synergy slot
+    if (phaseName === "AttemptCapturePhase") {
+      if (mode === UiMode.PARTY) {
+        const partyHandler = ui.handlers[UiMode.PARTY] as any;
+        const party = scene.getPlayerParty?.() ?? [];
+        const releaseIdx = pickWeakestPartySlotToRelease(party);
+        if (typeof partyHandler?.selectCallback === "function") {
+          const cb = partyHandler.selectCallback;
+          partyHandler.selectCallback = null;
+          cb(releaseIdx, 0);
+          return true;
+        }
+      }
+      if (mode === UiMode.OPTION_SELECT || mode === UiMode.CONFIRM) {
+        const party = scene.getPlayerParty?.() ?? [];
+        ui.processInput(party.length >= 6 ? Button.ACTION : Button.CANCEL);
+        return true;
+      }
+    }
+
     // Target select phase fallback (if a move still triggered SelectTargetPhase)
     if (mode === UiMode.TARGET_SELECT || phaseName === "SelectTargetPhase") {
       ui.processInput(Button.ACTION);
@@ -223,20 +248,18 @@ class HeadlessPokeRogueSession {
     }
 
     // Mystery encounter / option select / biome select -> pick safe option 0
-    if (mode === UiMode.OPTION_SELECT || mode === UiMode.CONFIRM) {
-      if (!DECISION_PHASES.has(phaseName)) {
-        ui.processInput(Button.ACTION);
-        return true;
-      }
+    if ((mode === UiMode.OPTION_SELECT || mode === UiMode.CONFIRM) && !DECISION_PHASES.has(phaseName)) {
+      ui.processInput(Button.ACTION);
+      return true;
     }
 
     // Evolution / Egg hatching phases -> advance automatically
     if (
-      phaseName === "EvolutionPhase" ||
-      phaseName === "EndEvolutionPhase" ||
-      phaseName === "EggHatchPhase" ||
-      phaseName === "EggLapsePhase" ||
-      phaseName === "EggSummaryPhase"
+      phaseName === "EvolutionPhase"
+      || phaseName === "EndEvolutionPhase"
+      || phaseName === "EggHatchPhase"
+      || phaseName === "EggLapsePhase"
+      || phaseName === "EggSummaryPhase"
     ) {
       ui.processInput(Button.ACTION);
       return false;
@@ -333,7 +356,7 @@ class HeadlessPokeRogueSession {
           };
         }
         // Wait for any async ui.setMode(UiMode.MESSAGE).then(() => super.end()) callbacks to complete
-    await new Promise(r => setImmediate(r));
+        await new Promise(r => setImmediate(r));
       }
 
       // Re-check current phase after starting
@@ -415,7 +438,7 @@ class HeadlessPokeRogueSession {
           if (scene.ui?.mode === UiMode.PARTY) {
             this.handleAuxiliaryUi();
             // Wait for any async ui.setMode(UiMode.MESSAGE).then(() => super.end()) callbacks to complete
-    await new Promise(r => setImmediate(r));
+            await new Promise(r => setImmediate(r));
             continue;
           }
           const rewardOptions = (activePhase as any).typeOptions ?? [];
@@ -472,7 +495,11 @@ class HeadlessPokeRogueSession {
         if (samePhaseTicks >= 10) {
           // Dismiss any message/prompt waiting on user input
           try {
-            if (scene.ui?.mode === UiMode.MESSAGE || scene.ui?.mode === UiMode.CONFIRM || scene.ui?.mode === UiMode.OPTION_SELECT) {
+            if (
+              scene.ui?.mode === UiMode.MESSAGE
+              || scene.ui?.mode === UiMode.CONFIRM
+              || scene.ui?.mode === UiMode.OPTION_SELECT
+            ) {
               scene.ui.processInput(Button.ACTION);
             }
           } catch {
@@ -650,6 +677,7 @@ class HeadlessPokeRogueSession {
     const fieldIndex = (phase as any)?.getFieldIndex?.() ?? (phase as any)?.fieldIndex ?? 0;
     const plan = planOptimalAction(this.game.scene, phaseName, fieldIndex);
     const res = await this.step(plan.action);
+    res.info.chosen_action = plan.action;
     return res;
   }
 
@@ -741,7 +769,9 @@ test("rl-headless-worker", async () => {
         while ((newlineIdx = buffer.indexOf("\n")) !== -1) {
           const line = buffer.slice(0, newlineIdx).trim();
           buffer = buffer.slice(newlineIdx + 1);
-          if (!line) continue;
+          if (!line) {
+            continue;
+          }
 
           try {
             const req = JSON.parse(line) as RlRequest;

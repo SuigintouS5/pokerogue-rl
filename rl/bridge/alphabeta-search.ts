@@ -1,9 +1,11 @@
 import type { BattleScene } from "#app/battle-scene";
+import { TerrainType } from "#data/terrain";
 import { getTypeDamageMultiplier } from "#data/type";
 import { MoveCategory } from "#enums/move-category";
 import { PokemonType } from "#enums/pokemon-type";
 import { Stat } from "#enums/stat";
 import { StatusEffect } from "#enums/status-effect";
+import { WeatherType } from "#enums/weather-type";
 import type { Pokemon } from "#field/pokemon";
 import { ACTION_RANGES } from "./protocol";
 
@@ -30,6 +32,9 @@ interface SimMon {
   hp: number;
   maxHp: number;
   types: PokemonType[];
+  ability: string;
+  bossSegments: number;
+  bossSegmentIndex: number;
   stats: [number, number, number, number, number, number]; // HP, ATK, DEF, SPATK, SPDEF, SPD
   stages: [number, number, number, number, number, number]; // dummy0, ATK, DEF, SPATK, SPDEF, SPD
   status: StatusEffect;
@@ -42,6 +47,8 @@ interface SimState {
   enemyParty: SimMon[];
   pActive: number;
   eActive: number;
+  weather: WeatherType;
+  terrain: TerrainType;
   turns: number;
   ppSpent: number;
 }
@@ -62,9 +69,137 @@ export interface AlphaBetaResult {
 }
 
 const HEAL_MOVES = new Set([
-  "recover", "roost", "synthesis", "moonlight", "morning sun", "slack off",
-  "soft-boiled", "milk drink", "shore up", "rest", "strength sap",
+  "recover",
+  "roost",
+  "synthesis",
+  "moonlight",
+  "morning sun",
+  "slack off",
+  "soft-boiled",
+  "milk drink",
+  "shore up",
+  "rest",
+  "strength sap",
 ]);
+
+const DOUBLE_HIT_MOVES = new Set([
+  "double kick",
+  "bonemerang",
+  "dual wingbeat",
+  "dragon darts",
+  "double hit",
+  "dual chop",
+  "gear grind",
+  "twineedle",
+  "tachyon cutter",
+]);
+
+const MULTI_HIT_MOVES = new Set([
+  "bullet seed",
+  "icicle spear",
+  "rock blast",
+  "pin missile",
+  "water shuriken",
+  "bone rush",
+  "scale shot",
+  "fury swipes",
+  "fury attack",
+  "arm thrust",
+  "tail slap",
+  "surging strikes",
+  "triple axel",
+  "population bomb",
+]);
+
+const RECOIL_MOVES = new Set([
+  "flare blitz",
+  "brave bird",
+  "double-edge",
+  "wild charge",
+  "head smash",
+  "wood hammer",
+  "take down",
+  "wave crash",
+  "volt tackle",
+  "head charge",
+  "submission",
+]);
+
+function abilityTypeMultiplier(moveType: PokemonType, defender: SimMon, baseTypeEff: number): number {
+  const ab = defender.ability;
+  if (!ab) {
+    return baseTypeEff;
+  }
+  if (ab === "wonder guard" && baseTypeEff < 2) {
+    return 0;
+  }
+  if (moveType === PokemonType.GROUND && (ab === "levitate" || ab === "earth eater")) {
+    return 0;
+  }
+  if (moveType === PokemonType.FIRE && (ab === "flash fire" || ab === "well-baked body")) {
+    return 0;
+  }
+  if (moveType === PokemonType.WATER && (ab === "water absorb" || ab === "storm drain" || ab === "dry skin")) {
+    return 0;
+  }
+  if (moveType === PokemonType.ELECTRIC && (ab === "volt absorb" || ab === "lightning rod" || ab === "motor drive")) {
+    return 0;
+  }
+  if (moveType === PokemonType.GRASS && ab === "sap sipper") {
+    return 0;
+  }
+  if ((moveType === PokemonType.FIRE || moveType === PokemonType.ICE) && ab === "thick fat") {
+    return baseTypeEff * 0.5;
+  }
+  if (moveType === PokemonType.FIRE && ab === "dry skin") {
+    return baseTypeEff * 1.25;
+  }
+  return baseTypeEff;
+}
+
+function weatherTerrainMultiplier(
+  moveType: PokemonType,
+  weather: WeatherType,
+  terrain: TerrainType,
+  attackerGrounded: boolean,
+  defenderGrounded: boolean,
+): number {
+  let mult = 1.0;
+  if (weather === WeatherType.SUNNY || weather === WeatherType.HARSH_SUN) {
+    if (moveType === PokemonType.FIRE) {
+      mult *= 1.5;
+    }
+    if (moveType === PokemonType.WATER) {
+      mult *= weather === WeatherType.HARSH_SUN ? 0 : 0.5;
+    }
+  } else if (weather === WeatherType.RAIN || weather === WeatherType.HEAVY_RAIN) {
+    if (moveType === PokemonType.WATER) {
+      mult *= 1.5;
+    }
+    if (moveType === PokemonType.FIRE) {
+      mult *= weather === WeatherType.HEAVY_RAIN ? 0 : 0.5;
+    }
+  }
+  if (attackerGrounded) {
+    if (terrain === TerrainType.ELECTRIC && moveType === PokemonType.ELECTRIC) {
+      mult *= 1.3;
+    }
+    if (terrain === TerrainType.GRASSY && moveType === PokemonType.GRASS) {
+      mult *= 1.3;
+    }
+    if (terrain === TerrainType.PSYCHIC && moveType === PokemonType.PSYCHIC) {
+      mult *= 1.3;
+    }
+  }
+  if (defenderGrounded && terrain === TerrainType.MISTY && moveType === PokemonType.DRAGON) {
+    mult *= 0.5;
+  }
+  return mult;
+}
+
+function isGrounded(mon: SimMon): boolean {
+  return !mon.types.includes(PokemonType.FLYING) && mon.ability !== "levitate";
+}
 
 function stageMult(stage: number): number {
   const s = Math.max(-6, Math.min(6, stage));
@@ -73,13 +208,19 @@ function stageMult(stage: number): number {
 
 function effStat(mon: SimMon, stat: Stat): number {
   let v = mon.stats[stat] * stageMult(mon.stages[stat] ?? 0);
-  if (stat === Stat.SPD && mon.status === StatusEffect.PARALYSIS) v *= 0.5;
-  if (stat === Stat.ATK && mon.status === StatusEffect.BURN) v *= 0.5;
+  if (stat === Stat.SPD && mon.status === StatusEffect.PARALYSIS) {
+    v *= 0.5;
+  }
+  if (stat === Stat.ATK && mon.status === StatusEffect.BURN) {
+    v *= 0.5;
+  }
   return Math.max(1, v);
 }
 
 function typeEff(atkType: PokemonType, defTypes: PokemonType[]): number {
-  if (atkType < 0 || atkType >= NUM_REGULAR_TYPES) return 1;
+  if (atkType < 0 || atkType >= NUM_REGULAR_TYPES) {
+    return 1;
+  }
   let mult = 1;
   for (const t of defTypes) {
     if (t >= 0 && t < NUM_REGULAR_TYPES) {
@@ -89,17 +230,68 @@ function typeEff(atkType: PokemonType, defTypes: PokemonType[]): number {
   return mult;
 }
 
-function calcDamage(attacker: SimMon, move: SimMove, defender: SimMon): number {
-  if (move.category === MoveCategory.STATUS || move.power <= 0) return 0;
-  const eff = typeEff(move.type, defender.types);
-  if (eff <= 0) return 0;
+function calcDamage(
+  attacker: SimMon,
+  move: SimMove,
+  defender: SimMon,
+  weather: WeatherType = WeatherType.NONE,
+  terrain: TerrainType = TerrainType.NONE,
+): number {
+  if (move.category === MoveCategory.STATUS || move.power <= 0) {
+    return 0;
+  }
+  const rawEff = typeEff(move.type, defender.types);
+  const eff = abilityTypeMultiplier(move.type, defender, rawEff);
+  if (eff <= 0) {
+    return 0;
+  }
+
   const isPhys = move.category === MoveCategory.PHYSICAL;
-  const atk = effStat(attacker, isPhys ? Stat.ATK : Stat.SPATK);
+  let atk = effStat(attacker, isPhys ? Stat.ATK : Stat.SPATK);
+  if (isPhys && (attacker.ability === "huge power" || attacker.ability === "pure power")) {
+    atk *= 2.0;
+  }
   const def = effStat(defender, isPhys ? Stat.DEF : Stat.SPDEF);
-  const stab = attacker.types.includes(move.type) ? 1.5 : 1.0;
-  const base = (((2 * attacker.level) / 5 + 2) * move.power * (atk / def)) / 50 + 2;
-  // Expected conservative damage (0.92 roll * accuracy)
-  return base * stab * eff * 0.92 * move.accuracy;
+
+  let power = move.power;
+  if (attacker.ability === "technician" && power <= 60) {
+    power *= 1.5;
+  }
+  if (DOUBLE_HIT_MOVES.has(move.lowerName)) {
+    power *= 2;
+  } else if (MULTI_HIT_MOVES.has(move.lowerName)) {
+    power *= move.lowerName === "population bomb" ? 6 : 3;
+  }
+
+  const hasStab = attacker.types.includes(move.type);
+  const stab = hasStab ? (attacker.ability === "adaptability" ? 2.0 : 1.5) : 1.0;
+  const wtMult = weatherTerrainMultiplier(move.type, weather, terrain, isGrounded(attacker), isGrounded(defender));
+  if (wtMult <= 0) {
+    return 0;
+  }
+
+  const base = (((2 * attacker.level) / 5 + 2) * power * (atk / def)) / 50 + 2;
+  let dmg = base * stab * eff * wtMult * 0.92 * move.accuracy;
+
+  // Boss HP Shield Bar capping (Wave 10, 195, 200 Eternatus)
+  if (defender.bossSegments > 1 && defender.bossSegmentIndex >= 1) {
+    const segmentSize = defender.maxHp / defender.bossSegments;
+    const shieldFloor = segmentSize * defender.bossSegmentIndex;
+    const maxAllowedThroughBar = Math.max(segmentSize * 0.25, defender.hp - shieldFloor + segmentSize * 0.15);
+    dmg = Math.min(dmg, maxAllowedThroughBar);
+  }
+
+  // Sturdy prevents OHKO from full HP (unless multi-hit)
+  if (
+    defender.ability === "sturdy"
+    && defender.hp >= defender.maxHp
+    && !DOUBLE_HIT_MOVES.has(move.lowerName)
+    && !MULTI_HIT_MOVES.has(move.lowerName)
+  ) {
+    dmg = Math.min(dmg, Math.max(0, defender.hp - 1));
+  }
+
+  return dmg;
 }
 
 function cloneMon(m: SimMon): SimMon {
@@ -118,6 +310,8 @@ function cloneState(s: SimState): SimState {
     enemyParty: s.enemyParty.map(cloneMon),
     pActive: s.pActive,
     eActive: s.eActive,
+    weather: s.weather,
+    terrain: s.terrain,
     turns: s.turns,
     ppSpent: s.ppSpent,
   };
@@ -132,7 +326,9 @@ function snapshotMon(mon: Pokemon, partyIndex: number, checkUsable: boolean): Si
   for (let i = 0; i < Math.min(4, rawMoves.length); i++) {
     const pm = rawMoves[i];
     const mv = pm?.getMove?.();
-    if (!pm || !mv) continue;
+    if (!pm || !mv) {
+      continue;
+    }
     let usable = true;
     if (checkUsable) {
       try {
@@ -158,6 +354,10 @@ function snapshotMon(mon: Pokemon, partyIndex: number, checkUsable: boolean): Si
     });
   }
 
+  const ability = String(mon.getAbility?.()?.name ?? "").toLowerCase();
+  const bossSegments: number = (mon as any).isBoss?.() ? ((mon as any).bossSegments ?? 2) : 1;
+  const bossSegmentIndex: number = (mon as any).isBoss?.() ? ((mon as any).bossSegmentIndex ?? 0) : 0;
+
   return {
     partyIndex,
     name: mon.name ?? `Mon ${partyIndex + 1}`,
@@ -165,6 +365,9 @@ function snapshotMon(mon: Pokemon, partyIndex: number, checkUsable: boolean): Si
     hp: Math.max(0, mon.hp ?? 0),
     maxHp,
     types: [...(mon.getTypes?.() ?? [])],
+    ability,
+    bossSegments,
+    bossSegmentIndex,
     stats: [
       mon.stats?.[Stat.HP] ?? maxHp,
       mon.stats?.[Stat.ATK] ?? 10,
@@ -203,11 +406,16 @@ function buildInitialState(scene: BattleScene): SimState | null {
   const pActive = Math.max(0, playerPartyRaw.indexOf(pField0));
   const eActive = Math.max(0, enemyPartyRaw.indexOf(eField0));
 
+  const weather: WeatherType = (scene.arena?.weather?.weatherType as WeatherType | undefined) ?? WeatherType.NONE;
+  const terrain: TerrainType = (scene.arena?.terrain?.terrainType as TerrainType | undefined) ?? TerrainType.NONE;
+
   return {
     playerParty,
     enemyParty,
     pActive,
     eActive,
+    weather,
+    terrain,
     turns: 0,
     ppSpent: 0,
   };
@@ -217,12 +425,33 @@ function clampStage(v: number): number {
   return Math.max(-6, Math.min(6, v));
 }
 
-function applyMoveEffect(attacker: SimMon, move: SimMove, defender: SimMon): void {
-  if (move.pp > 0) move.pp--;
+function applyMoveEffect(
+  attacker: SimMon,
+  move: SimMove,
+  defender: SimMon,
+  weather: WeatherType,
+  terrain: TerrainType,
+): void {
+  if (move.pp > 0) {
+    move.pp--;
+  }
 
   if (move.category !== MoveCategory.STATUS && move.power > 0) {
-    const dmg = calcDamage(attacker, move, defender);
+    const dmg = calcDamage(attacker, move, defender, weather, terrain);
+    const actualDealt = Math.min(defender.hp, dmg);
     defender.hp = Math.max(0, defender.hp - dmg);
+    if (defender.bossSegments > 1 && defender.hp > 0) {
+      const segSize = defender.maxHp / defender.bossSegments;
+      defender.bossSegmentIndex = Math.min(defender.bossSegmentIndex, Math.floor((defender.hp - 0.01) / segSize));
+    }
+    if (
+      RECOIL_MOVES.has(move.lowerName)
+      && actualDealt > 0
+      && attacker.ability !== "rock head"
+      && attacker.ability !== "magic guard"
+    ) {
+      attacker.hp = Math.max(0, attacker.hp - actualDealt * 0.33);
+    }
     return;
   }
 
@@ -271,9 +500,11 @@ function applyMoveEffect(attacker: SimMon, move: SimMove, defender: SimMon): voi
 
 function pickBestAutoReplacement(party: SimMon[], activeIdx: number, opponent: SimMon): number {
   let bestIdx = -1;
-  let bestScore = -Infinity;
+  let bestScore = Number.NEGATIVE_INFINITY;
   for (let i = 0; i < party.length; i++) {
-    if (i === activeIdx || party[i].hp <= 0) continue;
+    if (i === activeIdx || party[i].hp <= 0) {
+      continue;
+    }
     const m = party[i];
     let bestDmgRatio = 0;
     for (const mv of m.moves) {
@@ -306,7 +537,7 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number): SimSt
   next.turns++;
 
   let pMon = next.playerParty[next.pActive];
-  let eMon = next.enemyParty[next.eActive];
+  const eMon = next.enemyParty[next.eActive];
   const eMove = eMon.moves[eMoveIdx];
 
   const isPlayerSwitch = pAction >= ACTION_RANGES.SWITCH_START && pAction < ACTION_RANGES.BALL_T0_START;
@@ -318,10 +549,8 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number): SimSt
       pMon = next.playerParty[next.pActive];
     }
     // Enemy gets a free hit on the switched-in Pokemon
-    if (eMove && eMon.hp > 0 && pMon.hp > 0) {
-      if (eMon.status !== StatusEffect.SLEEP) {
-        applyMoveEffect(eMon, eMove, pMon);
-      }
+    if (eMove && eMon.hp > 0 && pMon.hp > 0 && eMon.status !== StatusEffect.SLEEP) {
+      applyMoveEffect(eMon, eMove, pMon, next.weather, next.terrain);
     }
   } else {
     const pMove = pMon.moves[pAction];
@@ -330,21 +559,21 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number): SimSt
     }
     const pPrio = pMove?.priority ?? 0;
     const ePrio = eMove?.priority ?? 0;
-    const pFirst = pPrio !== ePrio ? pPrio > ePrio : effStat(pMon, Stat.SPD) >= effStat(eMon, Stat.SPD);
+    const pFirst = pPrio === ePrio ? effStat(pMon, Stat.SPD) >= effStat(eMon, Stat.SPD) : pPrio > ePrio;
 
     if (pFirst) {
       if (pMove && pMon.hp > 0 && eMon.hp > 0 && pMon.status !== StatusEffect.SLEEP) {
-        applyMoveEffect(pMon, pMove, eMon);
+        applyMoveEffect(pMon, pMove, eMon, next.weather, next.terrain);
       }
       if (eMove && eMon.hp > 0 && pMon.hp > 0 && eMon.status !== StatusEffect.SLEEP) {
-        applyMoveEffect(eMon, eMove, pMon);
+        applyMoveEffect(eMon, eMove, pMon, next.weather, next.terrain);
       }
     } else {
       if (eMove && eMon.hp > 0 && pMon.hp > 0 && eMon.status !== StatusEffect.SLEEP) {
-        applyMoveEffect(eMon, eMove, pMon);
+        applyMoveEffect(eMon, eMove, pMon, next.weather, next.terrain);
       }
       if (pMove && pMon.hp > 0 && eMon.hp > 0 && pMon.status !== StatusEffect.SLEEP) {
-        applyMoveEffect(pMon, pMove, eMon);
+        applyMoveEffect(pMon, pMove, eMon, next.weather, next.terrain);
       }
     }
   }
@@ -356,10 +585,18 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number): SimSt
       eMon.hp = Math.max(0, eMon.hp - drain);
       pMon.hp = Math.min(pMon.maxHp, pMon.hp + drain);
     }
-    if (eMon.status === StatusEffect.BURN || eMon.status === StatusEffect.POISON || eMon.status === StatusEffect.TOXIC) {
+    if (
+      eMon.status === StatusEffect.BURN
+      || eMon.status === StatusEffect.POISON
+      || eMon.status === StatusEffect.TOXIC
+    ) {
       eMon.hp = Math.max(0, eMon.hp - eMon.maxHp / 8);
     }
-    if (pMon.status === StatusEffect.BURN || pMon.status === StatusEffect.POISON || pMon.status === StatusEffect.TOXIC) {
+    if (
+      pMon.status === StatusEffect.BURN
+      || pMon.status === StatusEffect.POISON
+      || pMon.status === StatusEffect.TOXIC
+    ) {
       pMon.hp = Math.max(0, pMon.hp - pMon.maxHp / 8);
     }
   }
@@ -367,12 +604,16 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number): SimSt
   // Free switch-in on faint (captures tactical sacrifice / free switch!)
   if (eMon.hp <= 0) {
     const nextE = next.enemyParty.findIndex(m => m.hp > 0);
-    if (nextE >= 0) next.eActive = nextE;
+    if (nextE >= 0) {
+      next.eActive = nextE;
+    }
   }
   if (pMon.hp <= 0) {
     const curE = next.enemyParty[next.eActive];
     const nextP = pickBestAutoReplacement(next.playerParty, next.pActive, curE);
-    if (nextP >= 0) next.pActive = nextP;
+    if (nextP >= 0) {
+      next.pActive = nextP;
+    }
   }
 
   return next;
@@ -381,8 +622,12 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number): SimSt
 function isTerminal(state: SimState): { done: boolean; playerWon: boolean } {
   const pAlive = state.playerParty.some(m => m.hp > 0);
   const eAlive = state.enemyParty.some(m => m.hp > 0);
-  if (!eAlive) return { done: true, playerWon: true };
-  if (!pAlive) return { done: true, playerWon: false };
+  if (!eAlive) {
+    return { done: true, playerWon: true };
+  }
+  if (!pAlive) {
+    return { done: true, playerWon: false };
+  }
   return { done: false, playerWon: false };
 }
 
@@ -420,36 +665,33 @@ function evaluateState(state: SimState): number {
   const pActive = state.playerParty[state.pActive];
   const setupBonus =
     pActive && pActive.hp / pActive.maxHp > 0.4
-      ? Math.max(0, pActive.stages[Stat.ATK]) * 25 +
-        Math.max(0, pActive.stages[Stat.SPATK]) * 25 +
-        Math.max(0, pActive.stages[Stat.SPD]) * 20
+      ? Math.max(0, pActive.stages[Stat.ATK]) * 25
+        + Math.max(0, pActive.stages[Stat.SPATK]) * 25
+        + Math.max(0, pActive.stages[Stat.SPD]) * 20
       : 0;
 
-  return (
-    pHpSum * 420 +
-    pAlive * 220 -
-    eHpSum * 420 -
-    eAlive * 240 +
-    setupBonus -
-    state.turns * 22 -
-    state.ppSpent * 4
-  );
+  return pHpSum * 420 + pAlive * 220 - eHpSum * 420 - eAlive * 240 + setupBonus - state.turns * 22 - state.ppSpent * 4;
 }
 
 /**
  * Generate and order candidate player actions (Move Ordering: best moves first for maximum Alpha-Beta cutoffs!).
  */
-function getOrderedPlayerActions(state: SimState, allowSwitch: boolean): Array<{ action: number; label: string; hint: number }> {
+function getOrderedPlayerActions(
+  state: SimState,
+  allowSwitch: boolean,
+): Array<{ action: number; label: string; hint: number }> {
   const pMon = state.playerParty[state.pActive];
   const eMon = state.enemyParty[state.eActive];
   const actions: Array<{ action: number; label: string; hint: number }> = [];
 
   for (const mv of pMon.moves) {
-    if (!mv.usable || mv.pp <= 0) continue;
+    if (!mv.usable || mv.pp <= 0) {
+      continue;
+    }
     let hint = 0;
     let tag = "";
     if (mv.category !== MoveCategory.STATUS && mv.power > 0) {
-      const dmg = calcDamage(pMon, mv, eMon);
+      const dmg = calcDamage(pMon, mv, eMon, state.weather, state.terrain);
       const ratio = dmg / Math.max(1, eMon.hp);
       if (ratio >= 1.0) {
         hint = 200 + mv.accuracy * 20 + (mv.pp / mv.maxPp) * 10;
@@ -468,7 +710,9 @@ function getOrderedPlayerActions(state: SimState, allowSwitch: boolean): Array<{
 
   if (allowSwitch) {
     for (let i = 0; i < state.playerParty.length; i++) {
-      if (i === state.pActive || state.playerParty[i].hp <= 0) continue;
+      if (i === state.pActive || state.playerParty[i].hp <= 0) {
+        continue;
+      }
       actions.push({
         action: ACTION_RANGES.SWITCH_START + i,
         label: `Đổi → ${state.playerParty[i].name}`,
@@ -489,7 +733,7 @@ function getOrderedEnemyMoves(state: SimState): number[] {
   const eMon = state.enemyParty[state.eActive];
   const scored = eMon.moves.map((mv, idx) => ({
     idx,
-    dmg: mv.power > 0 ? calcDamage(eMon, mv, pMon) : 1,
+    dmg: mv.power > 0 ? calcDamage(eMon, mv, pMon, state.weather, state.terrain) : 1,
   }));
   scored.sort((a, b) => b.dmg - a.dmg);
   // Keep top 2–3 most threatening enemy moves to keep branching tight while remaining defensively sound
@@ -508,10 +752,14 @@ export function runAlphaBetaSearch(
   maxNodes = 3500,
 ): AlphaBetaResult | null {
   const rootState = buildInitialState(scene);
-  if (!rootState) return null;
+  if (!rootState) {
+    return null;
+  }
 
   const rootActions = getOrderedPlayerActions(rootState, canSwitch);
-  if (rootActions.length === 0) return null;
+  if (rootActions.length === 0) {
+    return null;
+  }
 
   const startTime = Date.now();
   let nodesSearched = 0;
@@ -532,29 +780,41 @@ export function runAlphaBetaSearch(
 
     const pActions = getOrderedPlayerActions(state, depth >= 2);
     const eMoves = getOrderedEnemyMoves(state);
-    if (pActions.length === 0) return evaluateState(state);
+    if (pActions.length === 0) {
+      return evaluateState(state);
+    }
 
-    let bestVal = -Infinity;
+    let bestVal = Number.NEGATIVE_INFINITY;
     for (const pa of pActions) {
       // Min node: enemy picks worst-case counter move against our chosen action
-      let worstForPlayer = Infinity;
+      let worstForPlayer = Number.POSITIVE_INFINITY;
       for (const emIdx of eMoves.length > 0 ? eMoves : [-1]) {
         const nextState = simulateTurn(state, pa.action, emIdx);
         const val = searchMax(nextState, depth - 1, alpha, Math.min(beta, worstForPlayer));
-        if (val < worstForPlayer) worstForPlayer = val;
+        if (val < worstForPlayer) {
+          worstForPlayer = val;
+        }
         if (worstForPlayer <= alpha) {
           prunes++;
           break; // Alpha cutoff!
         }
-        if (timedOut) break;
+        if (timedOut) {
+          break;
+        }
       }
-      if (worstForPlayer > bestVal) bestVal = worstForPlayer;
-      if (bestVal > alpha) alpha = bestVal;
+      if (worstForPlayer > bestVal) {
+        bestVal = worstForPlayer;
+      }
+      if (bestVal > alpha) {
+        alpha = bestVal;
+      }
       if (alpha >= beta) {
         prunes++;
         break; // Beta cutoff!
       }
-      if (timedOut) break;
+      if (timedOut) {
+        break;
+      }
     }
 
     return bestVal;
@@ -570,24 +830,32 @@ export function runAlphaBetaSearch(
   // Iterative Deepening: depth 1 -> 2 -> 3 (use previous depth ordering to maximize Alpha-Beta pruning!)
   for (let depth = 1; depth <= maxDepth; depth++) {
     const iterCandidates: AlphaBetaCandidate[] = [];
-    let alpha = -Infinity;
+    let alpha = Number.NEGATIVE_INFINITY;
     const eMoves = getOrderedEnemyMoves(rootState);
 
     for (const cand of bestCandidates) {
-      let worstForPlayer = Infinity;
+      let worstForPlayer = Number.POSITIVE_INFINITY;
       for (const emIdx of eMoves.length > 0 ? eMoves : [-1]) {
         const nextState = simulateTurn(rootState, cand.action, emIdx);
         const val = searchMax(nextState, depth - 1, alpha, worstForPlayer);
-        if (val < worstForPlayer) worstForPlayer = val;
+        if (val < worstForPlayer) {
+          worstForPlayer = val;
+        }
         if (worstForPlayer <= alpha) {
           prunes++;
           break; // Alpha cutoff at root!
         }
-        if (timedOut) break;
+        if (timedOut) {
+          break;
+        }
       }
-      if (timedOut) break;
+      if (timedOut) {
+        break;
+      }
       iterCandidates.push({ action: cand.action, score: worstForPlayer, label: cand.label });
-      if (worstForPlayer > alpha) alpha = worstForPlayer;
+      if (worstForPlayer > alpha) {
+        alpha = worstForPlayer;
+      }
     }
 
     if (!timedOut && iterCandidates.length === bestCandidates.length) {

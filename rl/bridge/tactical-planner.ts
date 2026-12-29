@@ -22,19 +22,128 @@ const POKEBALL_TIERS: PokeballType[] = [
 const POKEBALL_NAMES = ["Poké Ball", "Great Ball", "Ultra Ball", "Rogue Ball", "Master Ball"];
 
 const HEAL_MOVES = new Set([
-  "recover", "roost", "synthesis", "moonlight", "morning sun", "slack off",
-  "soft-boiled", "milk drink", "shore up", "rest", "strength sap", "wish",
+  "recover",
+  "roost",
+  "synthesis",
+  "moonlight",
+  "morning sun",
+  "slack off",
+  "soft-boiled",
+  "milk drink",
+  "shore up",
+  "rest",
+  "strength sap",
+  "wish",
 ]);
 
 const BOSS_DOT_MOVES = new Set(["leech seed", "salt cure", "curse", "toxic", "will-o-wisp"]);
 
 const SETUP_MOVES = new Set([
-  "swords dance", "dragon dance", "quiver dance", "nasty plot", "calm mind",
-  "shell smash", "bulk up", "coil", "shift gear", "tail glow", "victory dance",
-  "torch song", "belly drum",
+  "swords dance",
+  "dragon dance",
+  "quiver dance",
+  "nasty plot",
+  "calm mind",
+  "shell smash",
+  "bulk up",
+  "coil",
+  "shift gear",
+  "tail glow",
+  "victory dance",
+  "torch song",
+  "belly drum",
 ]);
 
 const SLEEP_MOVES = new Set(["spore", "sleep powder", "hypnosis", "yawn", "dark void", "sing"]);
+
+const ALLY_HITTING_AOE_MOVES = new Set([
+  "earthquake",
+  "surf",
+  "discharge",
+  "lava plume",
+  "sludge wave",
+  "boomburst",
+  "bulldoze",
+  "magnitude",
+  "petal blizzard",
+  "brutal swing",
+  "explosion",
+  "self-destruct",
+  "parabolic charge",
+  "searing shot",
+  "sparkling aria",
+  "mind blown",
+  "misty explosion",
+  "corrosive gas",
+  "teeter dance",
+]);
+
+const ENEMY_ONLY_AOE_MOVES = new Set([
+  "rock slide",
+  "heat wave",
+  "dazzling gleam",
+  "blizzard",
+  "hyper voice",
+  "muddy water",
+  "razor leaf",
+  "swift",
+  "air cutter",
+  "icy wind",
+  "snarl",
+  "make it rain",
+  "astral barrage",
+  "bleakwind storm",
+  "springtide storm",
+  "sandsear storm",
+  "wildbolt storm",
+  "eruption",
+  "water spout",
+  "origin pulse",
+  "precipice blades",
+  "diamond storm",
+  "glaciate",
+  "electroweb",
+  "struggle bug",
+  "acid",
+  "twister",
+  "powder snow",
+  "bubble",
+  "disarming voice",
+  "overdrive",
+]);
+
+function isAllyImmuneToMove(ally: PlayerPokemon, move: any): boolean {
+  if (getEffectiveness(move.type, ally) <= 0) {
+    return true;
+  }
+  const ab = String(ally.getAbility?.()?.name ?? "").toLowerCase();
+  const moveName = String(move.name ?? "").toLowerCase();
+  if (ab === "telepathy") {
+    return true;
+  }
+  if (move.type === PokemonType.GROUND && (ab === "levitate" || ab === "earth eater")) {
+    return true;
+  }
+  if (move.type === PokemonType.FIRE && (ab === "flash fire" || ab === "well-baked body")) {
+    return true;
+  }
+  if (move.type === PokemonType.WATER && (ab === "water absorb" || ab === "storm drain" || ab === "dry skin")) {
+    return true;
+  }
+  if (move.type === PokemonType.ELECTRIC && (ab === "volt absorb" || ab === "lightning rod" || ab === "motor drive")) {
+    return true;
+  }
+  if (move.type === PokemonType.GRASS && ab === "sap sipper") {
+    return true;
+  }
+  if (ab === "soundproof" && (moveName === "boomburst" || moveName === "sparkling aria")) {
+    return true;
+  }
+  if (ab === "wonder guard" && getEffectiveness(move.type, ally) < 2) {
+    return true;
+  }
+  return false;
+}
 
 const ETERNATUS_RAYQUAZA_COUNTER_TYPES = new Set<PokemonType>([
   PokemonType.FAIRY,
@@ -55,13 +164,19 @@ function evaluateWildCatchValue(
   const species = target.species;
   const bst: number = (species as any)?.baseTotal ?? 300;
   const isShiny = Boolean(target.shiny);
-  const isLegendary = Boolean((species as any)?.legendary || (species as any)?.subLegendary || (species as any)?.mythical || bst >= 570);
+  const isLegendary = Boolean(
+    (species as any)?.legendary || (species as any)?.subLegendary || (species as any)?.mythical || bst >= 570,
+  );
   const abilityName = String(target.getAbility?.()?.name ?? "").toLowerCase();
   const isUtility = abilityName === "pickup" || abilityName === "honey gather";
 
   // 1. Always catch Shiny or Legendary/Mythical!
-  if (isShiny) return { shouldCatch: true, reason: "Shiny (Luck+)", score: 120 };
-  if (isLegendary) return { shouldCatch: true, reason: "Legendary", score: 115 };
+  if (isShiny) {
+    return { shouldCatch: true, reason: "Shiny (Luck+)", score: 120 };
+  }
+  if (isLegendary) {
+    return { shouldCatch: true, reason: "Legendary", score: 115 };
+  }
 
   // Don't waste turns catching weak early-route junk before Wave 5 (except Shiny/Pickup)
   const partyHasUtility = party.some(p => {
@@ -72,7 +187,7 @@ function evaluateWildCatchValue(
     return { shouldCatch: true, reason: "Pickup/Utility", score: 85 };
   }
 
-  if (party.length >= 6 || wave < 5) {
+  if (wave < 5) {
     return { shouldCatch: false, reason: "", score: 0 };
   }
 
@@ -83,9 +198,13 @@ function evaluateWildCatchValue(
   }
 
   let score = 0;
-  if (bst >= 480) score += 35;
-  else if (bst >= 400) score += 22;
-  else if (bst >= 320 || canEvolve) score += 10;
+  if (bst >= 480) {
+    score += 35;
+  } else if (bst >= 400) {
+    score += 22;
+  } else if (bst >= 320 || canEvolve) {
+    score += 10;
+  }
 
   // Count types already in our party
   const partyTypeCounts = new Map<PokemonType, number>();
@@ -127,7 +246,9 @@ function evaluateWildCatchValue(
   }
   score += Math.min(30, weaknessCoverage * 12);
 
-  return { shouldCatch: score >= 45, reason: synergyTag, score };
+  // If party is already 6/6, only catch truly exceptional S-tier boss counters / high-synergy mons
+  const threshold = party.length >= 6 ? 85 : 45;
+  return { shouldCatch: score >= threshold, reason: synergyTag, score };
 }
 
 function getStageMultiplier(stage: number): number {
@@ -207,7 +328,10 @@ function estimateMoveDamage(
 /**
  * Estimate the worst single-turn damage ratio (of player's CURRENT HP) the enemy can deal to `target`.
  */
-function estimateEnemyMaxThreat(enemy: EnemyPokemon | undefined, target: PlayerPokemon): {
+function estimateEnemyMaxThreat(
+  enemy: EnemyPokemon | undefined,
+  target: PlayerPokemon,
+): {
   maxRatioCurHp: number;
   maxRatioMaxHp: number;
   enemySpeed: number;
@@ -222,12 +346,18 @@ function estimateEnemyMaxThreat(enemy: EnemyPokemon | undefined, target: PlayerP
 
   for (const pm of enemy.getMoveset?.() ?? []) {
     const mv = pm?.getMove?.();
-    if (!mv) continue;
+    if (!mv) {
+      continue;
+    }
     const est = estimateMoveDamage(enemy, mv, target);
     const expectedCur = est.ratioCurrentHp * est.acc;
     const expectedMax = est.ratioMaxHp * est.acc;
-    if (expectedCur > maxRatioCurHp) maxRatioCurHp = expectedCur;
-    if (expectedMax > maxRatioMaxHp) maxRatioMaxHp = expectedMax;
+    if (expectedCur > maxRatioCurHp) {
+      maxRatioCurHp = expectedCur;
+    }
+    if (expectedMax > maxRatioMaxHp) {
+      maxRatioMaxHp = expectedMax;
+    }
     if ((mv.priority ?? 0) > 0 && est.ratioCurrentHp > 0.2) {
       enemyHasPriority = true;
     }
@@ -246,7 +376,9 @@ function estimateEnemyMaxThreat(enemy: EnemyPokemon | undefined, target: PlayerP
  */
 function evaluateMonMatchup(mon: PlayerPokemon, enemies: EnemyPokemon[], includeSwitchInHit: boolean): number {
   const aliveEnemies = enemies.filter(e => e && !e.isFainted());
-  if (aliveEnemies.length === 0) return 0;
+  if (aliveEnemies.length === 0) {
+    return 0;
+  }
 
   const myHpRatio = Math.max(0, mon.hp) / Math.max(1, mon.getMaxHp?.() ?? 1);
   const mySpeed = getEffectiveStatValue(mon, Stat.SPD);
@@ -270,11 +402,16 @@ function evaluateMonMatchup(mon: PlayerPokemon, enemies: EnemyPokemon[], include
   for (let i = 0; i < (mon.getMoveset?.()?.length ?? 0); i++) {
     const pm = mon.getMoveset()[i];
     const mv = pm?.getMove?.();
-    if (!mv || mv.category === MoveCategory.STATUS || (mv.power ?? 0) <= 0) continue;
+    if (!mv || mv.category === MoveCategory.STATUS || (mv.power ?? 0) <= 0) {
+      continue;
+    }
     const est = estimateMoveDamage(mon, mv, primaryEnemy);
-    if (est.dmgRaw <= 0) continue;
+    if (est.dmgRaw <= 0) {
+      continue;
+    }
 
-    const goesFirst = (mv.priority ?? 0) > 0 || (mySpeed >= primaryThreat.enemySpeed && !primaryThreat.enemyHasPriority);
+    const goesFirst =
+      (mv.priority ?? 0) > 0 || (mySpeed >= primaryThreat.enemySpeed && !primaryThreat.enemyHasPriority);
     const turnsToKo = Math.min(8, Math.ceil(1.0 / Math.max(0.05, est.ratioCurrentHp * est.acc)));
     const hitsTaken = Math.max(0, turnsToKo - (goesFirst ? 1 : 0)) + (includeSwitchInHit ? 1 : 0);
     const hpLost = hitsTaken * totalEnemyThreat;
@@ -287,7 +424,9 @@ function evaluateMonMatchup(mon: PlayerPokemon, enemies: EnemyPokemon[], include
     } else {
       score = 120 - turnsToKo * 13 - hpLost * 60 + est.eff * 12;
     }
-    if (score > bestOffenseScore) bestOffenseScore = score;
+    if (score > bestOffenseScore) {
+      bestOffenseScore = score;
+    }
   }
 
   // Prefer healthier mons slightly (do NOT triple-subtract switch-in threat, it's already in hitsTaken!)
@@ -298,18 +437,30 @@ function evaluateMonMatchup(mon: PlayerPokemon, enemies: EnemyPokemon[], include
  * Score a move for `LearnMovePhase` (deciding whether to learn a new move and which old move to replace).
  */
 function scoreMoveForLearnset(mon: PlayerPokemon, move: any, existingMoves: any[]): number {
-  if (!move) return -100;
+  if (!move) {
+    return -100;
+  }
   const name = String(move.name ?? "").toLowerCase();
   const monTypes = mon.getTypes?.() ?? [];
   const stab = monTypes.includes(move.type) ? 1.45 : 1.0;
   const acc = move.accuracy > 0 ? Math.min(1, move.accuracy / 100) : 1.0;
 
   if (move.category === MoveCategory.STATUS) {
-    if (SETUP_MOVES.has(name)) return 95;
-    if (BOSS_DOT_MOVES.has(name)) return 90;
-    if (HEAL_MOVES.has(name)) return 88;
-    if (SLEEP_MOVES.has(name)) return 85;
-    if (name === "stealth rock" || name === "spikes" || name === "thunder wave" || name === "glare") return 65;
+    if (SETUP_MOVES.has(name)) {
+      return 95;
+    }
+    if (BOSS_DOT_MOVES.has(name)) {
+      return 90;
+    }
+    if (HEAL_MOVES.has(name)) {
+      return 88;
+    }
+    if (SLEEP_MOVES.has(name)) {
+      return 85;
+    }
+    if (name === "stealth rock" || name === "spikes" || name === "thunder wave" || name === "glare") {
+      return 65;
+    }
     // Growl, Tail Whip, Leer, Sand Attack, etc. are low value
     return 15;
   }
@@ -426,20 +577,52 @@ export function planOptimalAction(scene: BattleScene, phaseName: string, fieldIn
       // 1. Score all usable moves against each alive target
       let anyMoveUsable = false;
       const targetsToEval: Array<{ target: EnemyPokemon; baseOffset: number; tag: string }> = [];
-      if (enemy0Alive) targetsToEval.push({ target: enemy0!, baseOffset: ACTION_RANGES.MOVE_T0_START, tag: enemy1Alive ? " → Địch 1" : "" });
-      if (enemy1Alive) targetsToEval.push({ target: enemy1!, baseOffset: ACTION_RANGES.MOVE_T1_START, tag: " → Địch 2" });
+      if (enemy0Alive) {
+        targetsToEval.push({
+          target: enemy0!,
+          baseOffset: ACTION_RANGES.MOVE_T0_START,
+          tag: enemy1Alive ? " → Địch 1" : "",
+        });
+      }
+      if (enemy1Alive) {
+        targetsToEval.push({ target: enemy1!, baseOffset: ACTION_RANGES.MOVE_T1_START, tag: " → Địch 2" });
+      }
+
+      const ally = battle?.double ? playerField[fieldIndex === 0 ? 1 : 0] : undefined;
+      const allyAlive = Boolean(ally && !ally.isFainted());
+
+      // Focus-fire coordination in Double Battle: pick a shared priority enemy (lower HP% + higher threat)
+      let focusTarget: EnemyPokemon | undefined;
+      if (aliveEnemies.length > 1) {
+        let bestFocusPriority = Number.NEGATIVE_INFINITY;
+        for (const e of aliveEnemies) {
+          const eHpRatio = Math.max(0, e.hp) / Math.max(1, e.getMaxHp?.() ?? 1);
+          const eThreat = estimateEnemyMaxThreat(e, actingMon).maxRatioCurHp;
+          const isBossEnemy = Boolean((e as any).isBoss?.());
+          // Prioritize enemies close to KO (removes an attacker immediately!) or high-threat bosses
+          const prio = (1 - eHpRatio) * 50 + eThreat * 40 + (isBossEnemy ? 15 : 0);
+          if (prio > bestFocusPriority) {
+            bestFocusPriority = prio;
+            focusTarget = e;
+          }
+        }
+      }
 
       for (let i = 0; i < Math.min(4, actingMoves.length); i++) {
         const pm = actingMoves[i];
         const move = pm?.getMove?.();
-        if (!pm || !move) continue;
+        if (!pm || !move) {
+          continue;
+        }
         let isUsable = false;
         try {
           isUsable = actingMon.trySelectMove(i)[0];
         } catch {
           isUsable = true;
         }
-        if (!isUsable) continue;
+        if (!isUsable) {
+          continue;
+        }
         anyMoveUsable = true;
 
         const maxPp = Math.max(1, pm.getMovePp?.() ?? move.pp ?? 1);
@@ -457,7 +640,10 @@ export function planOptimalAction(scene: BattleScene, phaseName: string, fieldIn
             const isBoss = Boolean((target as any).isBoss?.());
             if (HEAL_MOVES.has(lowerName)) {
               statusScore = myHpRatio < 0.45 && totalThreatCurHp < 0.55 ? 85 : -40;
-            } else if (BOSS_DOT_MOVES.has(lowerName) && (isBoss || target.hp / Math.max(1, target.getMaxHp?.() ?? 1) > 0.6)) {
+            } else if (
+              BOSS_DOT_MOVES.has(lowerName)
+              && (isBoss || target.hp / Math.max(1, target.getMaxHp?.() ?? 1) > 0.6)
+            ) {
               statusScore = isBoss ? 88 : 15;
             } else if (SLEEP_MOVES.has(lowerName) && !target.status?.effect) {
               statusScore = isBoss ? 82 : 25;
@@ -473,7 +659,12 @@ export function planOptimalAction(scene: BattleScene, phaseName: string, fieldIn
           }
 
           const est = estimateMoveDamage(actingMon, move, target);
-          if (est.dmgRaw <= 0) {
+          const isAllyHittingAoe = Boolean(battle?.double && ALLY_HITTING_AOE_MOVES.has(lowerName));
+          const isEnemyAoe = Boolean(battle?.double && (ENEMY_ONLY_AOE_MOVES.has(lowerName) || isAllyHittingAoe));
+          const spreadMult = isEnemyAoe && aliveEnemies.length > 1 ? 0.75 : 1.0;
+          const effectiveRatioCurHp = est.ratioCurrentHp * spreadMult;
+
+          if (est.dmgRaw <= 0 && !isEnemyAoe) {
             // Immune (0x)
             candidates.push({
               action: baseOffset + i,
@@ -483,14 +674,17 @@ export function planOptimalAction(scene: BattleScene, phaseName: string, fieldIn
             continue;
           }
 
-          const isReliableOhko = est.ratioCurrentHp >= 1.0;
-          const expectedPct = Math.min(100, Math.round(est.ratioCurrentHp * 100));
-          const turnsToKo = Math.min(10, Math.ceil(1.0 / Math.max(0.05, est.ratioCurrentHp * est.acc)));
+          const isReliableOhko = effectiveRatioCurHp >= 1.0;
+          const expectedPct = Math.min(100, Math.round(effectiveRatioCurHp * 100));
+          const turnsToKo =
+            effectiveRatioCurHp > 0 ? Math.min(10, Math.ceil(1.0 / Math.max(0.05, effectiveRatioCurHp * est.acc))) : 10;
           const hitsTaken = Math.max(0, turnsToKo - (goesFirst ? 1 : 0));
           const expectedHpLoss = hitsTaken * totalThreatCurHp;
 
           let score: number;
-          if (isReliableOhko && goesFirst) {
+          if (est.dmgRaw <= 0) {
+            score = -60;
+          } else if (isReliableOhko && goesFirst) {
             // BEST POSSIBLE OUTCOME: 0 HP lost, 1 turn!
             // Tie-break: strongly prefer 100% accuracy AND higher remaining PP (conserve low-PP nukes!)
             score = 200 + est.acc * 30 + ppRatio * 12 + Math.min(curPp, 25) * 0.4;
@@ -499,19 +693,56 @@ export function planOptimalAction(scene: BattleScene, phaseName: string, fieldIn
             score = 155 - totalThreatCurHp * 45 + est.acc * 25 + ppRatio * 8;
           } else {
             // Multi-turn KO: minimize turns AND expected HP loss, reward higher damage & accuracy
-            score = 115 - turnsToKo * 14 - expectedHpLoss * 65 + Math.min(est.ratioCurrentHp, 1.0) * 35 + est.acc * 12 + ppRatio * 3;
+            score =
+              115
+              - turnsToKo * 14
+              - expectedHpLoss * 65
+              + Math.min(effectiveRatioCurHp, 1.0) * 35
+              + est.acc * 12
+              + ppRatio * 3;
           }
 
-          // Bonus for finishing off an enemy in Double Battle to immediately cut incoming damage in half
-          if (aliveEnemies.length > 1 && isReliableOhko) {
-            score += 20;
+          // Double Battle: Spread-move secondary enemy damage bonus
+          if (isEnemyAoe && aliveEnemies.length > 1) {
+            const otherEnemy = aliveEnemies.find(e => e !== target);
+            if (otherEnemy) {
+              const otherEst = estimateMoveDamage(actingMon, move, otherEnemy);
+              const otherRatio = otherEst.ratioCurrentHp * 0.75 * otherEst.acc;
+              score += Math.min(1.0, otherRatio) * 45 + (otherRatio >= 1.0 ? 25 : 0);
+            }
+          }
+
+          // Double Battle: Friendly-fire prevention for Earthquake/Surf/Discharge/etc.
+          let allyWarnTag = "";
+          if (isAllyHittingAoe && allyAlive && ally) {
+            if (isAllyImmuneToMove(ally, move)) {
+              score += 12; // Safe ally-immune AoE combo (e.g. Earthquake + Flying/Levitate)!
+            } else {
+              const allyEst = estimateMoveDamage(actingMon, move, ally);
+              const allyDmgRatio = allyEst.ratioCurrentHp * 0.75;
+              score -= allyDmgRatio * 130;
+              if (allyDmgRatio >= 0.85) {
+                score -= 220; // Never KO your own ally!
+              }
+              allyWarnTag = " [⚠️Ally]";
+            }
+          }
+
+          // Double Battle: Focus-fire bonus on priority target + bonus for securing KO
+          if (aliveEnemies.length > 1) {
+            if (isReliableOhko) {
+              score += 25;
+            }
+            if (target === focusTarget && !isEnemyAoe) {
+              score += 22;
+            }
           }
 
           const ohkoTag = isReliableOhko ? (goesFirst ? " [OHKO 0-DMG]" : " [OHKO]") : ` [~${expectedPct}%]`;
           candidates.push({
             action: baseOffset + i,
             score,
-            label: `${moveName}${tag}${ohkoTag}`,
+            label: `${moveName}${tag}${ohkoTag}${allyWarnTag}`,
           });
         }
       }
@@ -528,7 +759,9 @@ export function planOptimalAction(scene: BattleScene, phaseName: string, fieldIn
       if (canSwitch && currentStayBest < 175) {
         for (let i = battlerCount; i < party.length && i < 6; i++) {
           const bench = party[i];
-          if (!bench || bench.isFainted() || bench.isOnField?.()) continue;
+          if (!bench || bench.isFainted() || bench.isOnField?.()) {
+            continue;
+          }
           const switchScore = evaluateMonMatchup(bench, aliveEnemies, true) - 18; // switching costs momentum
           candidates.push({
             action: ACTION_RANGES.SWITCH_START + i,
@@ -554,7 +787,9 @@ export function planOptimalAction(scene: BattleScene, phaseName: string, fieldIn
           const catchEval = evaluateWildCatchValue(target, party, wave);
           for (let b = 0; b < POKEBALL_TIERS.length; b++) {
             const count = counts[POKEBALL_TIERS[b]] ?? 0;
-            if (count <= 0) continue;
+            if (count <= 0) {
+              continue;
+            }
             const isMaster = POKEBALL_TIERS[b] === PokeballType.MASTER_BALL;
             if (isMaster && isBoss && wave >= 100) {
               candidates.push({ action: targetBase + b, score: 250, label: `Ném ${POKEBALL_NAMES[b]}` });
@@ -574,7 +809,9 @@ export function planOptimalAction(scene: BattleScene, phaseName: string, fieldIn
     const aliveEnemies = enemyField.filter((e): e is EnemyPokemon => Boolean(e && !e.isFainted()));
     for (let i = battlerCount; i < party.length && i < 6; i++) {
       const bench = party[i];
-      if (!bench || bench.isFainted() || bench.isOnField?.()) continue;
+      if (!bench || bench.isFainted() || bench.isOnField?.()) {
+        continue;
+      }
       const matchup = evaluateMonMatchup(bench, aliveEnemies, false);
       candidates.push({
         action: ACTION_RANGES.SWITCH_START + i,
@@ -592,7 +829,7 @@ export function planOptimalAction(scene: BattleScene, phaseName: string, fieldIn
       const existingMoves = (mon.getMoveset?.() ?? []).map(pm => pm?.getMove?.());
       const newScore = scoreMoveForLearnset(mon, newMove, existingMoves);
       let worstIdx = -1;
-      let worstScore = Infinity;
+      let worstScore = Number.POSITIVE_INFINITY;
       for (let i = 0; i < Math.min(4, existingMoves.length); i++) {
         const s = scoreMoveForLearnset(mon, existingMoves[i], existingMoves);
         if (s < worstScore) {

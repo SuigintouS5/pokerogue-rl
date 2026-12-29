@@ -1,12 +1,107 @@
 import type { BattleScene } from "#app/battle-scene";
+import { MoveCategory } from "#enums/move-category";
 import { PokeballType } from "#enums/pokeball";
+import { PokemonType } from "#enums/pokemon-type";
 import { Stat } from "#enums/stat";
+import type { PlayerPokemon } from "#field/pokemon";
 import { getPlayerShopModifierTypeOptionsForWave, type ModifierTypeOption } from "#modifiers/modifier-type";
 import { ACTION_RANGES } from "./protocol";
+
+const PRE_BOSS_X_WAVES = new Set([94, 144, 189, 194, 199]);
+const BOSS_COUNTER_TYPES = new Set<PokemonType>([
+  PokemonType.FAIRY,
+  PokemonType.STEEL,
+  PokemonType.GROUND,
+  PokemonType.ICE,
+]);
 
 export interface SmartShopDecision {
   action: number;
   label: string;
+}
+
+/**
+ * Pick the weakest / lowest-synergy party member (index 0..5) to release
+ * when catching a Shiny, Legendary, or S-tier counter with a full 6/6 party.
+ */
+export function pickWeakestPartySlotToRelease(party: PlayerPokemon[]): number {
+  if (party.length === 0) {
+    return 0;
+  }
+  let worstIdx = party.length - 1;
+  let worstValue = Number.POSITIVE_INFINITY;
+
+  for (let i = 0; i < party.length; i++) {
+    const mon = party[i];
+    if (!mon) {
+      return i;
+    }
+    const species = mon.species as any;
+    const bst: number = species?.baseTotal ?? 300;
+    const isShiny = Boolean(mon.shiny);
+    const isLegendary = Boolean(species?.legendary || species?.subLegendary || species?.mythical || bst >= 570);
+    const ab = String(mon.getAbility?.()?.name ?? "").toLowerCase();
+    const isUtility = ab === "pickup" || ab === "honey gather";
+    const types = mon.getTypes?.() ?? [];
+    const hasBossCounterType = types.some(t => BOSS_COUNTER_TYPES.has(t));
+
+    let keepValue = bst * 0.25 + (mon.level ?? 5) * 1.5;
+    if (i === 0) {
+      keepValue += 80; // Protect primary carry in slot 0
+    }
+    if (isShiny) {
+      keepValue += 220;
+    }
+    if (isLegendary) {
+      keepValue += 180;
+    }
+    if (isUtility) {
+      keepValue += 95;
+    }
+    if (hasBossCounterType) {
+      keepValue += 50;
+    }
+
+    if (keepValue < worstValue) {
+      worstValue = keepValue;
+      worstIdx = i;
+    }
+  }
+
+  return worstIdx;
+}
+
+function hasLowPpOnCarry(aliveMons: PlayerPokemon[]): boolean {
+  for (const mon of aliveMons.slice(0, 2)) {
+    for (const pm of mon.getMoveset?.() ?? []) {
+      const mv = pm?.getMove?.();
+      if (!mv || mv.category === MoveCategory.STATUS || (mv.power ?? 0) <= 0) {
+        continue;
+      }
+      const maxPp = Math.max(1, pm.getMovePp?.() ?? mv.pp ?? 1);
+      const curPp = Math.max(0, maxPp - (pm.ppUsed ?? 0));
+      if (curPp / maxPp < 0.3) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isCombatXItem(text: string): boolean {
+  return (
+    text.includes("x_attack")
+    || text.includes("x attack")
+    || text.includes("x_sp_atk")
+    || text.includes("x sp. atk")
+    || text.includes("x_speed")
+    || text.includes("x speed")
+    || text.includes("x_defense")
+    || text.includes("x defense")
+    || text.includes("x_sp_def")
+    || text.includes("x sp. def")
+    || text.includes("temp_stat_stage_booster")
+  );
 }
 
 function scoreRewardItem(
@@ -14,9 +109,13 @@ function scoreRewardItem(
   anyFainted: boolean,
   avgHpRatio: number,
   totalBalls: number,
+  wave: number,
+  lowPpNeeded: boolean,
 ): number {
   const type = opt?.type as any;
-  if (!type) return -999;
+  if (!type) {
+    return -999;
+  }
 
   // Check BOTH localized name AND language-independent id/localeKey so it works in English & Vietnamese!
   const text = `${String(type.name ?? "")} ${String(type.id ?? "")} ${String(type.localeKey ?? "")}`.toLowerCase();
@@ -45,57 +144,60 @@ function scoreRewardItem(
 
   // S-tier permanent progression / carry multipliers
   if (
-    text.includes("exp_share") ||
-    text.includes("exp. share") ||
-    text.includes("exp_balance") ||
-    text.includes("exp. all") ||
-    text.includes("amulet_coin") ||
-    text.includes("amulet coin") ||
-    text.includes("golden_punch") ||
-    text.includes("golden punch") ||
-    text.includes("mega_bracelet") ||
-    text.includes("dynamax_band") ||
-    text.includes("tera_orb") ||
-    text.includes("multi_lens") ||
-    text.includes("multi lens") ||
-    text.includes("shiny_charm") ||
-    text.includes("ability_charm") ||
-    text.includes("healing_charm") ||
-    text.includes("catching_charm") ||
-    text.includes("lock_capsule") ||
-    text.includes("leftovers") ||
-    text.includes("shell_bell") ||
-    text.includes("shell bell") ||
-    text.includes("reviver_seed") ||
-    text.includes("reviver seed") ||
-    text.includes("focus_band") ||
-    text.includes("kings_rock") ||
-    text.includes("soul_dew") ||
-    text.includes("lucky_egg") ||
-    text.includes("golden_egg") ||
-    text.includes("relic_gold") ||
-    text.includes("big_nugget")
+    text.includes("exp_share")
+    || text.includes("exp. share")
+    || text.includes("exp_balance")
+    || text.includes("exp. all")
+    || text.includes("amulet_coin")
+    || text.includes("amulet coin")
+    || text.includes("golden_punch")
+    || text.includes("golden punch")
+    || text.includes("mega_bracelet")
+    || text.includes("dynamax_band")
+    || text.includes("tera_orb")
+    || text.includes("multi_lens")
+    || text.includes("multi lens")
+    || text.includes("shiny_charm")
+    || text.includes("ability_charm")
+    || text.includes("healing_charm")
+    || text.includes("catching_charm")
+    || text.includes("lock_capsule")
+    || text.includes("leftovers")
+    || text.includes("shell_bell")
+    || text.includes("shell bell")
+    || text.includes("reviver_seed")
+    || text.includes("reviver seed")
+    || text.includes("focus_band")
+    || text.includes("kings_rock")
+    || text.includes("soul_dew")
+    || text.includes("lucky_egg")
+    || text.includes("golden_egg")
+    || text.includes("relic_gold")
+    || text.includes("big_nugget")
   ) {
     score += 35;
   }
 
   // Level-up candies
-  if (text.includes("rarer_candy") || text.includes("rarer candy")) score += 32;
-  else if (text.includes("rare_candy") || text.includes("rare candy")) score += 22;
+  if (text.includes("rarer_candy") || text.includes("rarer candy")) {
+    score += 32;
+  } else if (text.includes("rare_candy") || text.includes("rare candy")) {
+    score += 22;
+  }
 
   // Vitamins & permanent held damage/stat items
   if (
-    text.includes("base_stat_booster") ||
-    text.includes("attack_type_booster") ||
-    text.includes("protein") ||
-    text.includes("calcium") ||
-    text.includes("carbos") ||
-    text.includes("iron") ||
-    text.includes("zinc") ||
-    text.includes("hp up") ||
-    text.includes("scope_lens") ||
-    text.includes("wide_lens") ||
-    text.includes("quick_claw")
+    text.includes("base_stat_booster")
+    || text.includes("attack_type_booster")
+    || text.includes("protein")
+    || text.includes("calcium")
+    || text.includes("carbos")
+    || text.includes("iron")
+    || text.includes("zinc")
+    || text.includes("hp up")
+    || text.includes("scope_lens")
+    || text.includes("wide_lens")
+    || text.includes("quick_claw")
   ) {
     score += 14;
   }
@@ -103,18 +205,24 @@ function scoreRewardItem(
   // Situational healing / revive (only beat higher-tier rewards when truly needed)
   if (text.includes("sacred_ash") || text.includes("revive")) {
     score += anyFainted ? 32 : -15;
-  } else if (
-    text.includes("full_restore") ||
-    text.includes("potion") ||
-    text.includes("heal")
-  ) {
+  } else if (text.includes("full_restore") || text.includes("potion") || text.includes("heal")) {
     score += avgHpRatio < 0.65 ? 20 : -10;
   } else if (text.includes("elixir") || text.includes("ether")) {
-    score += 3;
+    score += lowPpNeeded ? 32 : 3;
+  }
+
+  // X-Items are massive force multipliers right before Rival 145, Mega Rayquaza 195, and Eternatus 200!
+  if (PRE_BOSS_X_WAVES.has(wave) && isCombatXItem(text)) {
+    score += 48;
   }
 
   // Low-priority temporary filler
-  if (text.includes("dire_hit") || text.includes("guard_spec") || text.includes("x_accuracy") || text.includes("lure")) {
+  if (
+    text.includes("dire_hit")
+    || text.includes("guard_spec")
+    || text.includes("x_accuracy")
+    || text.includes("lure")
+  ) {
     score -= 12;
   } else if (text.includes("berry")) {
     score += 5;
@@ -146,24 +254,34 @@ export function pickSmartShopAction(
   const aliveMons = party.filter(p => p && !p.isFainted());
   const avgHpRatio =
     aliveMons.length > 0
-      ? aliveMons.reduce((acc, p) => acc + Math.max(0, p.hp) / Math.max(1, p.getMaxHp?.() ?? p.stats?.[Stat.HP] ?? 1), 0) /
-        aliveMons.length
+      ? aliveMons.reduce(
+          (acc, p) => acc + Math.max(0, p.hp) / Math.max(1, p.getMaxHp?.() ?? p.stats?.[Stat.HP] ?? 1),
+          0,
+        ) / aliveMons.length
       : 0;
   const lead = aliveMons[0];
   const leadHpRatio = lead ? Math.max(0, lead.hp) / Math.max(1, lead.getMaxHp?.() ?? 1) : 0;
   const wave = battle?.waveIndex ?? 1;
-  const upcomingMajorFight = new Set([7, 9, 19, 24, 29, 39, 49, 54, 94, 144, 179, 181, 183, 185, 187, 189, 194, 199]).has(wave);
+  const upcomingMajorFight = new Set([
+    7, 9, 19, 24, 29, 39, 49, 54, 94, 144, 179, 181, 183, 185, 187, 189, 194, 199,
+  ]).has(wave);
   const healThreshold = upcomingMajorFight ? 0.85 : 0.6;
   const leadThreshold = upcomingMajorFight ? 0.9 : 0.7;
-  const anyLowHp = aliveMons.some(p => p.hp / Math.max(1, p.getMaxHp?.() ?? 1) < healThreshold) || leadHpRatio < leadThreshold;
+  const anyLowHp =
+    aliveMons.some(p => p.hp / Math.max(1, p.getMaxHp?.() ?? 1) < healThreshold) || leadHpRatio < leadThreshold;
+  const lowPpNeeded = hasLowPpOnCarry(aliveMons);
 
-  // 1 & 2. Buy Revive or Heal from Shop if needed and affordable
+  // 1 & 2. Buy Revive, Heal, PP Restore, or Pre-Boss X-Items from Shop if needed and affordable
   if (shopPurchasesThisWave < maxShopPurchasesPerWave) {
     if (anyFainted) {
       for (let i = 0; i < Math.min(6, shopOpts.length); i++) {
         const opt = shopOpts[i];
-        const name = String(opt?.type?.name ?? "").toLowerCase();
-        if (opt?.type && money >= (opt.cost ?? Infinity) && (name.includes("revive") || name.includes("sacred ash"))) {
+        const text = `${String(opt?.type?.name ?? "")} ${String((opt?.type as any)?.id ?? "")}`.toLowerCase();
+        if (
+          opt?.type
+          && money >= (opt.cost ?? Number.POSITIVE_INFINITY)
+          && (text.includes("revive") || text.includes("sacred_ash") || text.includes("sacred ash"))
+        ) {
           return {
             action: ACTION_RANGES.SHOP_START + i,
             label: `Smart Shop: Mua ${opt.type.name} (${opt.cost}₽)`,
@@ -178,11 +296,11 @@ export function pickSmartShopAction(
       let bestHealCost = -1;
       for (let i = 0; i < Math.min(6, shopOpts.length); i++) {
         const opt = shopOpts[i];
-        const name = String(opt?.type?.name ?? "").toLowerCase();
+        const text = `${String(opt?.type?.name ?? "")} ${String((opt?.type as any)?.id ?? "")}`.toLowerCase();
         const isHeal =
-          !name.includes("revive") &&
-          (name.includes("potion") || name.includes("full restore"));
-        if (opt?.type && isHeal && money >= (opt.cost ?? Infinity) && (opt.cost ?? 0) > bestHealCost) {
+          !text.includes("revive")
+          && (text.includes("potion") || text.includes("full_restore") || text.includes("full restore"));
+        if (opt?.type && isHeal && money >= (opt.cost ?? Number.POSITIVE_INFINITY) && (opt.cost ?? 0) > bestHealCost) {
           bestHealCost = opt.cost ?? 0;
           bestShopIdx = i;
         }
@@ -195,22 +313,54 @@ export function pickSmartShopAction(
         };
       }
     }
+
+    if (lowPpNeeded) {
+      for (let i = 0; i < Math.min(6, shopOpts.length); i++) {
+        const opt = shopOpts[i];
+        const text = `${String(opt?.type?.name ?? "")} ${String((opt?.type as any)?.id ?? "")}`.toLowerCase();
+        if (
+          opt?.type
+          && money >= (opt.cost ?? Number.POSITIVE_INFINITY)
+          && (text.includes("ether") || text.includes("elixir"))
+        ) {
+          return {
+            action: ACTION_RANGES.SHOP_START + i,
+            label: `Smart Shop: Mua ${opt.type.name} [PP] (${opt.cost}₽)`,
+          };
+        }
+      }
+    }
+
+    if (PRE_BOSS_X_WAVES.has(wave)) {
+      for (let i = 0; i < Math.min(6, shopOpts.length); i++) {
+        const opt = shopOpts[i];
+        const text = `${String(opt?.type?.name ?? "")} ${String((opt?.type as any)?.id ?? "")}`.toLowerCase();
+        if (opt?.type && money >= (opt.cost ?? Number.POSITIVE_INFINITY) * 1.5 && isCombatXItem(text)) {
+          return {
+            action: ACTION_RANGES.SHOP_START + i,
+            label: `Smart Shop: Mua ${opt.type.name} [Boss Prep] (${opt.cost}₽)`,
+          };
+        }
+      }
+    }
   }
 
   // 3. Pick the highest-scoring Free Reward
   const counts = scene.pokeballCounts ?? {};
   const totalBalls =
-    (counts[PokeballType.POKEBALL] ?? 0) +
-    (counts[PokeballType.GREAT_BALL] ?? 0) +
-    (counts[PokeballType.ULTRA_BALL] ?? 0) +
-    (counts[PokeballType.ROGUE_BALL] ?? 0);
+    (counts[PokeballType.POKEBALL] ?? 0)
+    + (counts[PokeballType.GREAT_BALL] ?? 0)
+    + (counts[PokeballType.ULTRA_BALL] ?? 0)
+    + (counts[PokeballType.ROGUE_BALL] ?? 0);
 
   let bestRewardIdx = -1;
-  let bestScore = -Infinity;
+  let bestScore = Number.NEGATIVE_INFINITY;
   for (let i = 0; i < Math.min(6, rewardOptions.length); i++) {
     const opt = rewardOptions[i];
-    if (!opt?.type) continue;
-    const score = scoreRewardItem(opt, anyFainted, avgHpRatio, totalBalls);
+    if (!opt?.type) {
+      continue;
+    }
+    const score = scoreRewardItem(opt, anyFainted, avgHpRatio, totalBalls, wave, lowPpNeeded);
     if (score > bestScore) {
       bestScore = score;
       bestRewardIdx = i;

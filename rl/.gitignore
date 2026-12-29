@@ -1,6 +1,8 @@
 .venv/
-checkpoints/
-logs/
+checkpoints*/
+logs*/
+demos/
 **/__pycache__/
 *.pyc
 *.zip
+*.npz
