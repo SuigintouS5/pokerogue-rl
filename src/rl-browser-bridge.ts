@@ -4,14 +4,13 @@ import { UiMode } from "#enums/ui-mode";
 import { getPlayerShopModifierTypeOptionsForWave } from "#modifiers/modifier-type";
 import { executeAction } from "../rl/bridge/action-executor";
 import { countMetaStats, type GachaMachineName, runAutoGacha } from "../rl/bridge/auto-gacha";
-import type { RlInferenceResponse } from "../rl/bridge/protocol";
+import { ACTION_RANGES, type RlInferenceResponse } from "../rl/bridge/protocol";
+import { pickSmartShopAction } from "../rl/bridge/smart-shop";
 import { type DecisionContext, encodeState } from "../rl/bridge/state-encoder";
 
 const DECISION_PHASES = new Set([
   "CommandPhase",
   "SwitchPhase",
-  "CheckSwitchPhase",
-  "SelectModifierPhase",
   "LearnMovePhase",
 ]);
 
@@ -32,6 +31,7 @@ export function installRlBrowserBridge(): void {
   let inFlight = false;
   let lastDecisionKey = "";
   let battleSteps = 0;
+  let shopPurchasesThisWave = 0;
   let lastWave = 1;
 
   // --- Build lightweight HUD Overlay ---
@@ -174,6 +174,7 @@ export function installRlBrowserBridge(): void {
     if (wave !== lastWave) {
       lastWave = wave;
       battleSteps = 0;
+      shopPurchasesThisWave = 0;
     }
 
     // Optional Auto-Gacha & Auto-Candy in browser mode: spend vouchers + candies automatically & display meta stats
@@ -216,6 +217,33 @@ export function installRlBrowserBridge(): void {
         cb(bestIdx, 0);
         return;
       }
+    }
+
+    // v3: Smart Shop Engine handles SelectModifierPhase directly in browser too!
+    if (phaseName === "SelectModifierPhase" && uiMode === UiMode.MODIFIER_SELECT) {
+      const key = `${wave}:SelectModifierPhase:${shopPurchasesThisWave}:${scene.money ?? 0}`;
+      if (key !== lastDecisionKey) {
+        lastDecisionKey = key;
+        const rewardOptions = (phase as any).typeOptions ?? [];
+        const pick = pickSmartShopAction(scene, rewardOptions, shopPurchasesThisWave, 2);
+        if (pick.action >= ACTION_RANGES.SHOP_START && pick.action < ACTION_RANGES.REROLL) {
+          shopPurchasesThisWave++;
+        }
+        metaEl.textContent = `Wave: ${wave} | ${pick.label}`;
+        setTimeout(() => {
+          if (!paused && globalScene) {
+            executeAction(globalScene, pick.action);
+            lastDecisionKey = "";
+          }
+        }, delayMs);
+      }
+      return;
+    }
+
+    // v3: Auto-decline CheckSwitchPhase in browser (matches BattleStyle.SET training)
+    if (phaseName === "CheckSwitchPhase" && uiMode === UiMode.CONFIRM) {
+      executeAction(scene, ACTION_RANGES.NO_SWITCH);
+      return;
     }
 
     // Auto-advance egg hatching / evolution phases when RL is active

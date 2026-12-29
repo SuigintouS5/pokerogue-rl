@@ -486,18 +486,21 @@ export function encodeState(scene: BattleScene, ctx: DecisionContext): EncodedSt
       }
     }
 
-    // Pokeballs (wild battles only, single alive enemy — PokéRogue disallows balls when 2 enemies are active)
+    // Pokeballs (wild battles only, single alive enemy, and weakened <= 50% HP unless Master Ball)
     const aliveEnemyCount = (enemy0Alive ? 1 : 0) + (enemy1Alive ? 1 : 0);
     const canThrowBall = battle?.battleType === BattleType.WILD && ctx.fieldIndex === 0 && aliveEnemyCount === 1;
     if (canThrowBall) {
+      const e0HpRatio = enemy0 ? Math.max(0, enemy0.hp) / Math.max(1, enemy0.getMaxHp?.() ?? 1) : 1;
+      const e1HpRatio = enemy1 ? Math.max(0, enemy1.hp) / Math.max(1, enemy1.getMaxHp?.() ?? 1) : 1;
       for (let b = 0; b < POKEBALL_TIERS.length; b++) {
         const count = pokeballCounts[POKEBALL_TIERS[b]] ?? 0;
+        const isMasterBall = POKEBALL_TIERS[b] === PokeballType.MASTER_BALL;
         if (count > 0) {
-          if (enemy0Alive && (enemy0 as any).isCatchable?.() !== false) {
+          if (enemy0Alive && (enemy0 as any).isCatchable?.() !== false && (isMasterBall || e0HpRatio <= 0.5)) {
             actionMask[ACTION_RANGES.BALL_T0_START + b] = true;
             actionLabels[ACTION_RANGES.BALL_T0_START + b] = `Ném ${POKEBALL_NAMES[b]} → Địch 1`;
           }
-          if (enemy1Alive && (enemy1 as any).isCatchable?.() !== false) {
+          if (enemy1Alive && (enemy1 as any).isCatchable?.() !== false && (isMasterBall || e1HpRatio <= 0.5)) {
             actionMask[ACTION_RANGES.BALL_T1_START + b] = true;
             actionLabels[ACTION_RANGES.BALL_T1_START + b] = `Ném ${POKEBALL_NAMES[b]} → Địch 2`;
           }

@@ -28,13 +28,14 @@ import {
   snapshotMetaProgression,
 } from "./auto-gacha";
 import { ACTION_COUNT, ACTION_RANGES, type RlRequest, type RlResetRequest, type RlStepResponse } from "./protocol";
+import { pickSmartShopAction } from "./smart-shop";
 import { type DecisionContext, encodeState } from "./state-encoder";
 
+// v3: PPO focuses 100% on Battle (CommandPhase), Forced Switch (SwitchPhase), and LearnMovePhase.
+// CheckSwitchPhase is eliminated via BattleStyle.SET, and SelectModifierPhase is handled by Smart Shop Engine.
 const DECISION_PHASES = new Set([
   "CommandPhase",
   "SwitchPhase",
-  "CheckSwitchPhase",
-  "SelectModifierPhase",
   "LearnMovePhase",
 ]);
 
@@ -59,6 +60,7 @@ class HeadlessPokeRogueSession {
   private maxBattleSteps = 60;
   private battleSteps = 0;
   private episodeSteps = 0;
+  private shopPurchasesThisWave = 0;
   private lastWave = 1;
   private prevSnap: RewardSnapshot | null = null;
   private episodeDone = false;
@@ -110,7 +112,7 @@ class HeadlessPokeRogueSession {
       return 0;
     }
     const prev = this.prevSnap;
-    let reward = -0.02; // small step penalty to discourage stalling
+    let reward = -0.05; // clear step penalty to discourage useless status/Growl spam when damaging moves exist
 
     // Penalize voluntary mid-battle switching in CommandPhase to eliminate aimless switch loops
     // (forced switches in SwitchPhase after a faint are NOT penalized)
@@ -122,18 +124,6 @@ class HeadlessPokeRogueSession {
       reward -= 0.15;
     }
 
-    // Reward healing & reviving teammates in Shop / Reward phase
-    if (prevPhaseName === "SelectModifierPhase") {
-      const hpHealed = Math.max(0, curr.playerHpSum - prev.playerHpSum);
-      const revived = Math.max(0, curr.playerAlive - prev.playerAlive);
-      if (hpHealed > 0) {
-        reward += 0.4 * hpHealed;
-      }
-      if (revived > 0) {
-        reward += 1.0 * revived;
-      }
-    }
-
     if (curr.wave > prev.wave) {
       const wavesCleared = curr.wave - prev.wave;
       const avgHpRatio = curr.playerHpSum / Math.max(1, curr.partyCount);
@@ -142,11 +132,12 @@ class HeadlessPokeRogueSession {
         reward += 5.0;
       }
       this.battleSteps = 0;
+      this.shopPurchasesThisWave = 0;
     } else {
-      // Within the same wave: dense HP & KO shaping
+      // Within the same wave: sharp dense HP & KO shaping so optimal damaging/OHKO moves dominate
       const enemyHpDelta = Math.max(0, prev.enemyHpSum - curr.enemyHpSum);
       const playerHpDelta = Math.max(0, prev.playerHpSum - curr.playerHpSum);
-      reward += 0.6 * enemyHpDelta - 0.3 * playerHpDelta;
+      reward += 0.8 * enemyHpDelta - 0.35 * playerHpDelta;
 
       const enemyKos = Math.max(0, prev.enemyAlive - curr.enemyAlive);
       const playerFaints = Math.max(0, prev.playerAlive - curr.playerAlive);
@@ -352,6 +343,35 @@ class HeadlessPokeRogueSession {
       }
 
       const activeName = activePhase.phaseName;
+
+      // Auto-handle SelectModifierPhase with Smart Shop Engine (keeps PPO 100% focused on combat!)
+      if (activeName === "SelectModifierPhase") {
+        if (scene.ui?.mode === UiMode.PARTY) {
+          this.handleAuxiliaryUi();
+          await new Promise(r => setImmediate(r));
+          continue;
+        }
+        const rewardOptions = (activePhase as any).typeOptions ?? [];
+        const pick = pickSmartShopAction(scene, rewardOptions, this.shopPurchasesThisWave, 2);
+        if (pick.action >= ACTION_RANGES.SHOP_START && pick.action < ACTION_RANGES.REROLL) {
+          this.shopPurchasesThisWave++;
+        }
+        try {
+          executeAction(scene, pick.action);
+        } catch {
+          activePhase.end();
+        }
+        await new Promise(r => setImmediate(r));
+        continue;
+      }
+
+      // Auto-decline CheckSwitchPhase if it ever triggers
+      if (activeName === "CheckSwitchPhase") {
+        executeAction(scene, ACTION_RANGES.NO_SWITCH);
+        await new Promise(r => setImmediate(r));
+        continue;
+      }
+
       if (DECISION_PHASES.has(activeName)) {
         if (activeName === "CommandPhase") {
           const fieldIndex = (activePhase as any).getFieldIndex?.() ?? 0;
@@ -528,7 +548,9 @@ class HeadlessPokeRogueSession {
     // IMPORTANT: set scene.seed BEFORE creating starters so generateAndPopulateMoveset() populates all moves!
     Phaser.Math.RND.sow([seedStr]);
     this.game.scene.seed = seedStr;
-    settings.general.battleStyle = BattleStyle.SWITCH;
+    // v3: BattleStyle.SET eliminates pointless CheckSwitchPhase prompts between waves
+    settings.general.battleStyle = BattleStyle.SET;
+    this.shopPurchasesThisWave = 0;
 
     let eggsPulled = 0;
     if (this.autoGacha) {
@@ -539,7 +561,6 @@ class HeadlessPokeRogueSession {
       eggsPulled = gachaReport.eggsPulled;
 
       // Launch Classic using unlocked starters + unlocked Egg Moves (10-cost budget)
-      settings.general.battleStyle = BattleStyle.SET;
       await this.game.runToTitle();
       this.game.promptHandler.addToNextPrompt("TitlePhase", UiMode.TITLE, () => {
         this.game.scene.gameMode = getGameMode(GameModes.CLASSIC);
@@ -550,9 +571,14 @@ class HeadlessPokeRogueSession {
         selectStarterPhase.initBattle(starters);
       });
       await this.game.phaseInterceptor.to("CommandPhase");
-      settings.general.battleStyle = BattleStyle.SWITCH;
     } else {
       await this.game.classicMode.startBattle(...(startersIds as any));
+      // Ensure non-gacha starters also have full movesets populated (Classic PlayerPokemon constructor starts empty)
+      for (const mon of this.game.scene.getPlayerParty?.() ?? []) {
+        if (mon && (mon.getMoveset?.()?.length ?? 0) === 0) {
+          mon.generateAndPopulateMoveset?.();
+        }
+      }
     }
     this.initialized = true;
 
