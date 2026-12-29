@@ -268,13 +268,32 @@ export function installRlBrowserBridge(): void {
       return;
     }
 
-    // Auto-advance egg hatching / evolution phases when RL is active
+    // Auto-handle post-capture prompts (full party option select, nickname confirm, IVs / Pokedex messages)
+    if (phaseName === "AttemptCapturePhase") {
+      if (uiMode === UiMode.OPTION_SELECT || uiMode === UiMode.CONFIRM) {
+        scene.ui?.processInput(Button.CANCEL);
+        return;
+      }
+      if (uiMode === UiMode.MESSAGE) {
+        scene.ui?.processInput(Button.ACTION);
+        return;
+      }
+    }
+
+    // Auto-advance egg hatching / evolution / biome / mystery encounter prompts when RL is active
     if (
       phaseName === "EggHatchPhase" ||
       phaseName === "EggLapsePhase" ||
       phaseName === "EggSummaryPhase" ||
-      phaseName === "EvolutionPhase"
+      phaseName === "EvolutionPhase" ||
+      phaseName === "EndEvolutionPhase" ||
+      phaseName === "SelectBiomePhase"
     ) {
+      scene.ui?.processInput(Button.ACTION);
+      return;
+    }
+
+    if (!DECISION_PHASES.has(phaseName) && (uiMode === UiMode.OPTION_SELECT || uiMode === UiMode.CONFIRM)) {
       scene.ui?.processInput(Button.ACTION);
       return;
     }
@@ -282,7 +301,7 @@ export function installRlBrowserBridge(): void {
     // Auto-advance simple message prompts when RL is active
     if (uiMode === UiMode.MESSAGE) {
       const msgHandler = scene.ui.handlers[UiMode.MESSAGE] as any;
-      if (msgHandler?.pendingPrompt || msgHandler?.awaitingActionInput) {
+      if (msgHandler?.pendingPrompt || msgHandler?.awaitingActionInput || msgHandler?.prompt?.visible) {
         scene.ui.processInput(Button.ACTION);
         return;
       }
