@@ -582,7 +582,7 @@ class HeadlessPokeRogueSession {
           const pokemon = (activePhase as any).getPokemon?.();
           return {
             terminated: false,
-            truncated: false,
+            truncated: this.battleSteps >= this.maxBattleSteps,
             won: false,
             ctx: {
               phaseName: activeName,

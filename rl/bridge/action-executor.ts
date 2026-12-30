@@ -247,11 +247,18 @@ export function executeAction(scene: BattleScene, actionId: number): ActionExecu
     const moveId = (learnPhase as any).moveId as number;
     const pokemon = (learnPhase as any).getPokemon?.();
     const move = allMoves[moveId];
+    const learnMoveType = (learnPhase as any).learnMoveType as number | undefined;
 
     if (actionId >= ACTION_RANGES.LEARN_REPLACE_START && actionId < ACTION_RANGES.LEARN_SKIP && pokemon && move) {
       const replaceIdx = actionId - ACTION_RANGES.LEARN_REPLACE_START;
       if (replaceIdx < pokemon.getMoveset().length) {
         pokemon.setMove(replaceIdx, move.id);
+        if (learnMoveType === 1 && Array.isArray(pokemon.usedTMs) && !pokemon.usedTMs.includes(moveId)) {
+          pokemon.usedTMs.push(moveId);
+        }
+        if (learnMoveType === 1 || learnMoveType === 2) {
+          scene.phaseManager.tryRemovePhase("SelectModifierPhase");
+        }
         scene.ui.clearText();
         scene.ui.setMode(UiMode.MESSAGE);
         learnPhase.end();
@@ -259,7 +266,10 @@ export function executeAction(scene: BattleScene, actionId: number): ActionExecu
       }
     }
 
-    // Skip learning move cleanly and synchronously (avoids async showTextPromise/confirm loops)
+    // Skip learning move cleanly and synchronously (also remove SelectModifierPhase if triggered by TM/Memory)
+    if (learnMoveType === 1 || learnMoveType === 2) {
+      scene.phaseManager.tryRemovePhase("SelectModifierPhase");
+    }
     scene.ui.clearText();
     scene.ui.setMode(UiMode.MESSAGE);
     learnPhase.end();
