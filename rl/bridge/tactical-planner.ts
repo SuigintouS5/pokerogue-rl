@@ -38,7 +38,8 @@ const HEAL_MOVES = new Set([
   "wish",
 ]);
 
-const BOSS_DOT_MOVES = new Set(["leech seed", "salt cure", "curse", "toxic", "will-o-wisp"]);
+// True Boss-killer DoTs that work on Wave 200 Eternatus & Steel bosses (Toxic is excluded: Steel/Poison/Eternatus are immune!)
+const BOSS_DOT_MOVES = new Set(["leech seed", "salt cure", "curse", "will-o-wisp"]);
 const DAMAGING_BOSS_DOT_MOVES = new Set(["sappy seed", "salt cure"]);
 
 // Track Slot 0's chosen switch target on the current Double Battle turn so Slot 1 never switches to the same bench slot
@@ -613,8 +614,14 @@ export function scoreMoveForLearnset(mon: PlayerPokemon, move: any, existingMove
     if (SLEEP_MOVES.has(name)) {
       return 105;
     }
-    if (name === "stealth rock" || name === "spikes" || name === "thunder wave" || name === "glare") {
-      return 68;
+    if (
+      name === "stealth rock"
+      || name === "spikes"
+      || name === "thunder wave"
+      || name === "glare"
+      || name === "toxic"
+    ) {
+      return 58;
     }
     // Growl, Tail Whip, Leer, Sand Attack, etc. are low value
     return 15;
@@ -645,6 +652,21 @@ export function scoreMoveForLearnset(mon: PlayerPokemon, move: any, existingMove
   const priorityBonus = (move.priority ?? 0) > 0 ? 18 : 0;
   const bossDotBonus = DAMAGING_BOSS_DOT_MOVES.has(name) ? 60 : 0;
   const utilityBonus = UTILITY_DAMAGING_MOVES.has(name) ? 20 : 0;
+
+  // Anti-Wall Coverage Bonus: if ALL of this Pokemon's STABs are resisted/immune by Steel or Fairy
+  // (e.g. Dragon/Poison Eternatus, Dragon/Psychic Latias), strongly reward Fire/Ground/Fighting or Poison/Steel coverage!
+  let antiWallBonus = 0;
+  if (monTypes.length > 0 && effectivePower >= 65) {
+    const stabsWalledBySteel = monTypes.every(t => getTypeDamageMultiplier(t, PokemonType.STEEL) <= 0.5);
+    if (stabsWalledBySteel && getTypeDamageMultiplier(move.type, PokemonType.STEEL) >= 2) {
+      antiWallBonus += 28;
+    }
+    const stabsWalledByFairy = monTypes.every(t => getTypeDamageMultiplier(t, PokemonType.FAIRY) <= 0.5);
+    if (stabsWalledByFairy && getTypeDamageMultiplier(move.type, PokemonType.FAIRY) >= 2) {
+      antiWallBonus += 24;
+    }
+  }
+
   // Strongly reward diverse type coverage (avoid stacking 2 Dragon or 2 Fire moves and dropping Fire/Fairy coverage!)
   const duplicateTypePenalty = existingMoves.some(
     em =>
@@ -662,6 +684,7 @@ export function scoreMoveForLearnset(mon: PlayerPokemon, move: any, existingMove
     + priorityBonus
     + bossDotBonus
     + utilityBonus
+    + antiWallBonus
     + duplicateTypePenalty
   );
 }
