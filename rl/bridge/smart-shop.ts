@@ -8,7 +8,9 @@ import type { PlayerPokemon } from "#field/pokemon";
 import { getPlayerShopModifierTypeOptionsForWave, type ModifierTypeOption } from "#modifiers/modifier-type";
 import { ACTION_RANGES } from "./protocol";
 
-const PRE_BOSS_X_WAVES = new Set([114, 144, 149, 164, 181, 183, 185, 187, 189, 194, 199]);
+const MID_BOSS_X_WAVES = new Set([114, 144, 164]);
+const ENDGAME_X_WAVES = new Set([181, 183, 185, 187, 189, 194, 199]);
+const PRE_BOSS_X_WAVES = new Set([...MID_BOSS_X_WAVES, ...ENDGAME_X_WAVES]);
 const BOSS_COUNTER_TYPES = new Set<PokemonType>([
   PokemonType.FAIRY,
   PokemonType.STEEL,
@@ -408,9 +410,14 @@ function scoreRewardItem(
     score += lowPpNeeded ? 55 : 3;
   }
 
-  // X-Items are massive 5-wave full-team force multipliers right before Evil Boss 115/165, Rival 145/195, E4 182-190, Eternatus 200!
-  if (PRE_BOSS_X_WAVES.has(wave) && isCombatXItem(text)) {
-    score += 95;
+  // X-Items: moderate boost (+45) at mid-game bosses (never beats permanent S-tier items/Rare Candy),
+  // strong boost (+85) on the final Elite Four -> Mega Rayquaza 195 -> Eternatus 200 stretch!
+  if (isCombatXItem(text)) {
+    if (ENDGAME_X_WAVES.has(wave)) {
+      score += 85;
+    } else if (MID_BOSS_X_WAVES.has(wave)) {
+      score += 45;
+    }
   }
 
   // Low-priority temporary filler

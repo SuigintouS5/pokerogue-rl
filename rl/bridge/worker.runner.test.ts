@@ -70,6 +70,10 @@ class HeadlessPokeRogueSession {
   private bannedByTurn = new Map<number, Set<number>>();
   private waveTurnActions: Array<{ turn: number; action: number; aliveBefore: number }> = [];
   private waveTurnCounter = 0;
+  private bestAttemptScore = Number.POSITIVE_INFINITY; // lower = fewer enemies & HP left
+  private bestAttemptTurn1: number | null = null;
+  private bestAttemptCrit: { turn: number; action: number } | null = null;
+  private forcedTurn1Action: number | null = null;
   private battleSteps = 0;
   private episodeSteps = 0;
   private shopPurchasesThisWave = 0;
@@ -370,11 +374,20 @@ class HeadlessPokeRogueSession {
 
       if (phaseName === "GameOverPhase" || phaseName === "TitlePhase" || phaseName === "EndCardPhase") {
         const won = phaseName === "EndCardPhase" || wave > this.maxWave;
-        // Smart Wave Retry: ban the action at the CRITICAL turning-point turn (where our Carry/party started collapsing,
-        // or Turn 1 if the collapse was immediate) so retries keep winning early turns and solve the Boss Ace!
+        // Hybrid 2-Stage Best-Branch Retry:
+        // - Retries 1..3: ban Turn-1 action to explore 3 completely different openings & seeded RNG trajectories.
+        // - Retries 4..5: lock in the closest-to-winning Turn-1 opening and ban its critical mid-fight turning point!
         if (!won && phaseName === "GameOverPhase" && this.retriesUsedOnWave < this.maxRetries && this.waveStartSnap) {
           if (this.waveTurnActions.length > 0) {
-            // Find the earliest turn where our party lost a member (or fallback to Turn 1 / last turn)
+            const enemyParty = scene.getEnemyParty?.() ?? [];
+            const enemyAlive = enemyParty.filter(e => e && !e.isFainted()).length;
+            const enemyHpSum = enemyParty.reduce(
+              (acc, e) => acc + (e && !e.isFainted() ? Math.max(0, e.hp) / Math.max(1, e.getMaxHp?.() ?? 1) : 0),
+              0,
+            );
+            const attemptLossMetric = enemyAlive * 10 + enemyHpSum;
+
+            // Find critical turning-point turn (earliest turn where our party lost a member)
             let critIdx = 0;
             const initialAlive = this.waveTurnActions[0].aliveBefore;
             for (let k = 1; k < this.waveTurnActions.length; k++) {
@@ -384,9 +397,27 @@ class HeadlessPokeRogueSession {
               }
             }
             const crit = this.waveTurnActions[critIdx];
-            const set = this.bannedByTurn.get(crit.turn) ?? new Set<number>();
-            set.add(crit.action);
-            this.bannedByTurn.set(crit.turn, set);
+            if (attemptLossMetric < this.bestAttemptScore) {
+              this.bestAttemptScore = attemptLossMetric;
+              this.bestAttemptTurn1 = this.waveTurnActions[0].action;
+              this.bestAttemptCrit = { turn: crit.turn, action: crit.action };
+            }
+
+            if (this.retriesUsedOnWave < 3) {
+              // Stage 1: ban Turn-1 action to shift seeded RNG early
+              const t0Set = this.bannedByTurn.get(0) ?? new Set<number>();
+              t0Set.add(this.waveTurnActions[0].action);
+              this.bannedByTurn.set(0, t0Set);
+              this.forcedTurn1Action = null;
+            } else {
+              // Stage 2: replay best Turn-1 opening and branch right at the critical mid-fight turn!
+              this.bannedByTurn.delete(0);
+              this.forcedTurn1Action = this.bestAttemptTurn1;
+              const targetCrit = this.retriesUsedOnWave === 3 && this.bestAttemptCrit ? this.bestAttemptCrit : crit;
+              const critSet = this.bannedByTurn.get(targetCrit.turn) ?? new Set<number>();
+              critSet.add(targetCrit.action);
+              this.bannedByTurn.set(targetCrit.turn, critSet);
+            }
           }
           this.retriesUsedOnWave++;
           this.waveTurnActions = [];
@@ -567,6 +598,10 @@ class HeadlessPokeRogueSession {
             this.bannedByTurn.clear();
             this.waveTurnActions = [];
             this.waveTurnCounter = 0;
+            this.bestAttemptScore = Number.POSITIVE_INFINITY;
+            this.bestAttemptTurn1 = null;
+            this.bestAttemptCrit = null;
+            this.forcedTurn1Action = null;
             try {
               this.waveStartSnap = scene.gameData?.getSessionSaveData?.() ?? null;
             } catch {
@@ -749,6 +784,10 @@ class HeadlessPokeRogueSession {
     this.bannedByTurn.clear();
     this.waveTurnActions = [];
     this.waveTurnCounter = 0;
+    this.bestAttemptScore = Number.POSITIVE_INFINITY;
+    this.bestAttemptTurn1 = null;
+    this.bestAttemptCrit = null;
+    this.forcedTurn1Action = null;
     this.autoGacha = Boolean(req.auto_gacha);
     this.gachaMachine = req.gacha_machine ?? "move_up";
     this.metaSavePath = req.meta_save_path ?? null;
@@ -877,19 +916,25 @@ class HeadlessPokeRogueSession {
     const isMainTurn = phaseName === "CommandPhase" && fieldIndex === 0;
     const turnIdx = this.waveTurnCounter;
     const bannedForTurn = isMainTurn ? this.bannedByTurn.get(turnIdx) : undefined;
-    const plan = planOptimalAction(
-      this.game.scene,
-      phaseName,
-      fieldIndex,
-      bannedForTurn && bannedForTurn.size > 0 ? bannedForTurn : undefined,
-    );
+    let chosenAction: number;
+    if (isMainTurn && turnIdx === 0 && this.forcedTurn1Action !== null) {
+      chosenAction = this.forcedTurn1Action;
+    } else {
+      const plan = planOptimalAction(
+        this.game.scene,
+        phaseName,
+        fieldIndex,
+        bannedForTurn && bannedForTurn.size > 0 ? bannedForTurn : undefined,
+      );
+      chosenAction = plan.action;
+    }
     if (isMainTurn) {
       const aliveBefore = (this.game.scene.getPlayerParty?.() ?? []).filter(p => p && !p.isFainted()).length;
-      this.waveTurnActions.push({ turn: turnIdx, action: plan.action, aliveBefore });
+      this.waveTurnActions.push({ turn: turnIdx, action: chosenAction, aliveBefore });
       this.waveTurnCounter++;
     }
-    const res = await this.step(plan.action);
-    res.info.chosen_action = plan.action;
+    const res = await this.step(chosenAction);
+    res.info.chosen_action = chosenAction;
     return res;
   }
 
