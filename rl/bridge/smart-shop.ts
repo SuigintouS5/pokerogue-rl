@@ -125,10 +125,31 @@ export function pickBestPartyTargetForItem(
   party: PlayerPokemon[],
   filter: ((mon: PlayerPokemon) => string | null) | undefined,
 ): number {
-  const eligible: Array<{ idx: number; mon: PlayerPokemon; hpRatio: number }> = [];
+  const eligible: Array<{ idx: number; mon: PlayerPokemon; hpRatio: number; missingPp: number; zeroPpMoves: number }> =
+    [];
   let rejectedFullHpMon = false;
+  let rejectedFullPpMon = false;
+  let rejectedMissingHpMon = false;
   let hasAliveEligible = false;
   let hasFaintedEligible = false;
+
+  const getMonPpStats = (mon: PlayerPokemon): { missingPp: number; zeroPpMoves: number } => {
+    let missingPp = 0;
+    let zeroPpMoves = 0;
+    for (const pm of mon.getMoveset?.() ?? []) {
+      const mv = pm?.getMove?.();
+      if (!mv || mv.category === MoveCategory.STATUS || (mv.power ?? 0) <= 0) {
+        continue;
+      }
+      const maxPp = Math.max(1, pm.getMovePp?.() ?? mv.pp ?? 1);
+      const used = Math.max(0, pm.ppUsed ?? 0);
+      missingPp += used;
+      if (used >= maxPp) {
+        zeroPpMoves++;
+      }
+    }
+    return { missingPp, zeroPpMoves };
+  };
 
   for (let i = 0; i < party.length; i++) {
     const mon = party[i];
@@ -137,10 +158,17 @@ export function pickBestPartyTargetForItem(
     }
     const maxHp = Math.max(1, mon.getMaxHp?.() ?? 1);
     const hpRatio = Math.max(0, mon.hp) / maxHp;
+    const { missingPp, zeroPpMoves } = getMonPpStats(mon);
     const isRejected = typeof filter === "function" && filter(mon) !== null;
     if (isRejected) {
       if (!mon.isFainted() && hpRatio >= 0.99) {
         rejectedFullHpMon = true;
+      }
+      if (!mon.isFainted() && hpRatio < 0.99) {
+        rejectedMissingHpMon = true;
+      }
+      if (!mon.isFainted() && missingPp === 0) {
+        rejectedFullPpMon = true;
       }
       continue;
     }
@@ -149,7 +177,7 @@ export function pickBestPartyTargetForItem(
     } else {
       hasAliveEligible = true;
     }
-    eligible.push({ idx: i, mon, hpRatio });
+    eligible.push({ idx: i, mon, hpRatio, missingPp, zeroPpMoves });
   }
 
   if (eligible.length === 0) {
@@ -157,24 +185,34 @@ export function pickBestPartyTargetForItem(
   }
 
   const isReviveItem = hasFaintedEligible && !hasAliveEligible;
-  const isHealItem = !isReviveItem && rejectedFullHpMon;
+  const anyEligibleMissingPp = eligible.some(e => e.missingPp > 0);
+  // Distinguish PP restore items (Ether/Elixir) from HP heal items (Potion/Full Restore)!
+  const isPpItem =
+    !isReviveItem
+    && rejectedFullPpMon
+    && anyEligibleMissingPp
+    && (rejectedMissingHpMon || eligible.every(e => e.missingPp > 0));
+  const isHealItem = !isReviveItem && !isPpItem && rejectedFullHpMon;
 
   let bestIdx = eligible[0].idx;
   let bestScore = Number.NEGATIVE_INFINITY;
 
-  for (const { idx, mon, hpRatio } of eligible) {
+  for (const { idx, mon, hpRatio, missingPp, zeroPpMoves } of eligible) {
     const bst: number = (mon.species as any)?.baseTotal ?? 300;
     const lvl = mon.level ?? 5;
     let score: number;
     if (isReviveItem) {
-      // Revive highest-value teammate first (Slot 0 Carry strongly prioritized)
-      score = (idx === 0 ? 120 : 0) + lvl * 1.5 + bst * 0.1 - idx * 10;
+      // Revive highest-value teammate first (Carry strongly prioritized even if rotated out of Slot 0!)
+      score = (idx === 0 ? 80 : 0) + lvl * 1.5 + bst * 0.25 - idx * 5;
+    } else if (isPpItem) {
+      // Give Ether/Elixir to the Carry / mon with the most 0-PP moves & missing PP!
+      score = zeroPpMoves * 120 + missingPp * 6 + bst * 0.2 + (idx === 0 ? 40 : 0);
     } else if (isHealItem) {
-      // Heal most injured mon, with strong priority for keeping Slot 0 Carry healthy
-      score = (1 - hpRatio) * 100 + (idx === 0 ? 25 : 0) - idx * 3;
+      // Heal most injured mon, with strong priority for keeping Carry healthy
+      score = (1 - hpRatio) * 100 + (idx === 0 ? 25 : 0) + bst * 0.05 - idx * 3;
     } else {
-      // Power-up / Held Item / Rare Candy / Vitamin / TM -> funnel straight onto Slot 0 Hyper-Carry!
-      score = (idx === 0 ? 150 : 0) + lvl * 1.2 + bst * 0.1 - idx * 18;
+      // Power-up / Held Item / Rare Candy / Vitamin / TM -> funnel straight onto Hyper-Carry!
+      score = (idx === 0 ? 150 : 0) + lvl * 1.2 + bst * 0.15 - idx * 14;
     }
     if (score > bestScore) {
       bestScore = score;
@@ -305,26 +343,49 @@ export function pickBestBiomeOptionIndex(scene: BattleScene, options: Array<{ la
   return bestIdx;
 }
 
-function hasLowPpOnCarry(aliveMons: PlayerPokemon[], wave = 1): boolean {
+function getCarryPpNeed(aliveMons: PlayerPokemon[], wave = 1): { needed: boolean; multiMoveLow: boolean } {
   const isEndgamePreBoss = wave === 194 || wave === 199;
-  for (const mon of aliveMons.slice(0, 2)) {
+  // Sort by BST desc so our true Hyper-Carry (e.g. Mega Latias / Eternatus) is ALWAYS checked even if rotated to Slot 2..5!
+  const sorted = [...aliveMons].sort(
+    (a, b) => ((b.species as any)?.baseTotal ?? 300) - ((a.species as any)?.baseTotal ?? 300),
+  );
+  let needed = false;
+  let maxLowMovesOnOneMon = 0;
+
+  for (let rank = 0; rank < sorted.length; rank++) {
+    const mon = sorted[rank];
+    const isTopCarry = rank < 2;
+    let lowMoves = 0;
+    let emptyMoves = 0;
+    let totalDamaging = 0;
+
     for (const pm of mon.getMoveset?.() ?? []) {
       const mv = pm?.getMove?.();
       if (!mv || mv.category === MoveCategory.STATUS || (mv.power ?? 0) <= 0) {
         continue;
       }
+      totalDamaging++;
       const maxPp = Math.max(1, pm.getMovePp?.() ?? mv.pp ?? 1);
       const curPp = Math.max(0, maxPp - (pm.ppUsed ?? 0));
-      // Before Wave 195 Mega Rayquaza & Wave 200 Eternatus, top up ANY missing PP on low-PP nukes (Dragon Energy 5 PP!)
-      if (isEndgamePreBoss && maxPp <= 10 && curPp < maxPp) {
-        return true;
+      if (curPp === 0) {
+        emptyMoves++;
+        lowMoves++;
+      } else if (curPp / maxPp < 0.35 || (isEndgamePreBoss && isTopCarry && maxPp <= 10 && curPp < maxPp)) {
+        lowMoves++;
       }
-      if (curPp / maxPp < 0.35) {
-        return true;
+    }
+
+    // Trigger PP refill if:
+    // - Any top-2 Carry has ANY low/empty damaging move, OR
+    // - ANY alive teammate is completely out of PP (Struggle) or has >=2 empty damaging moves!
+    if ((isTopCarry && lowMoves > 0) || (totalDamaging > 0 && emptyMoves >= totalDamaging) || emptyMoves >= 2) {
+      needed = true;
+      if (lowMoves > maxLowMovesOnOneMon) {
+        maxLowMovesOnOneMon = lowMoves;
       }
     }
   }
-  return false;
+  return { needed, multiMoveLow: maxLowMovesOnOneMon >= 2 };
 }
 
 function isCombatXItem(text: string): boolean {
@@ -624,7 +685,8 @@ export function pickSmartShopAction(
   const needHeal = upcomingMajorFight
     ? aliveMons.some(p => p.hp / Math.max(1, p.getMaxHp?.() ?? 1) < healThreshold) || leadHpRatio < leadThreshold
     : leadHpRatio < leadThreshold || (aliveMons.length <= 2 && minHpRatio < 0.5);
-  const lowPpNeeded = hasLowPpOnCarry(aliveMons, wave);
+  const ppNeed = getCarryPpNeed(aliveMons, wave);
+  const lowPpNeeded = ppNeed.needed;
 
   // 1 & 2. Buy Cost-Efficient Revive, Heal, PP Restore, or Pre-Boss X-Items from Shop
   // Scan ALL shopOpts (0..shopOpts.length-1) so Revive, Max Revive, and Sacred Ash at slots 6+ are NEVER missed!
@@ -746,20 +808,42 @@ export function pickSmartShopAction(
     }
 
     if (lowPpNeeded) {
+      // Prefer Elixir / Max Elixir when >= 2 moves are low/empty (restores ALL 4 moves at once!),
+      // otherwise prefer Ether / Max Ether for a single low-PP move!
+      let bestPpIdx = -1;
+      let bestPpScore = -1;
       for (let i = 0; i < shopOpts.length; i++) {
         const opt = shopOpts[i];
+        const cost = opt?.cost ?? Number.POSITIVE_INFINITY;
         const text = `${String(opt?.type?.name ?? "")} ${String((opt?.type as any)?.id ?? "")}`.toLowerCase();
-        if (
-          opt?.type
-          && money >= (opt.cost ?? Number.POSITIVE_INFINITY)
-          && (text.includes("ether") || text.includes("elixir"))
-        ) {
-          return {
-            action: ACTION_RANGES.SHOP_START + Math.min(5, i),
-            shopIndex: i,
-            label: `Smart Shop: Mua ${opt.type.name} [PP] (${opt.cost}₽)`,
-          };
+        if (!opt?.type || money < cost) {
+          continue;
         }
+        const isMaxElixir = text.includes("max_elixir") || text.includes("max elixir");
+        const isElixir = !isMaxElixir && text.includes("elixir");
+        const isMaxEther = text.includes("max_ether") || text.includes("max ether");
+        const isEther = !isMaxEther && text.includes("ether");
+        if (!isMaxElixir && !isElixir && !isMaxEther && !isEther) {
+          continue;
+        }
+        let ppScore = 0;
+        if (ppNeed.multiMoveLow) {
+          ppScore = isMaxElixir ? 220 : isElixir ? 190 : isMaxEther ? 120 : 100;
+        } else {
+          ppScore = isEther ? 180 : isMaxEther ? 165 : isElixir ? 140 : 120;
+        }
+        if (ppScore > bestPpScore) {
+          bestPpScore = ppScore;
+          bestPpIdx = i;
+        }
+      }
+      if (bestPpIdx >= 0) {
+        const opt = shopOpts[bestPpIdx];
+        return {
+          action: ACTION_RANGES.SHOP_START + Math.min(5, bestPpIdx),
+          shopIndex: bestPpIdx,
+          label: `Smart Shop: Mua ${opt.type.name} [PP] (${opt.cost}₽)`,
+        };
       }
     }
 
