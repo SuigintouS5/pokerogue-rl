@@ -838,9 +838,8 @@ class HeadlessPokeRogueSession {
 
     this.episodeSteps++;
     const currentPhaseName = this.game.scene.phaseManager.getCurrentPhase()?.phaseName ?? "";
-    if (currentPhaseName === "CommandPhase") {
-      this.battleSteps++;
-    }
+    // Count every decision step within the current wave so no SwitchPhase/LearnMovePhase edge-case can spin indefinitely
+    this.battleSteps++;
 
     try {
       executeAction(this.game.scene, action);
