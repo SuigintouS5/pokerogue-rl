@@ -123,6 +123,27 @@ const MULTI_HIT_MOVES = new Set([
   "population bomb",
 ]);
 
+const TWO_TURN_CHARGE_MOVES = new Set([
+  "sky attack",
+  "razor wind",
+  "solar beam",
+  "solar blade",
+  "skull bash",
+  "meteor beam",
+  "electro shot",
+  "fly",
+  "dig",
+  "dive",
+  "bounce",
+  "phantom force",
+  "shadow force",
+  "freeze shock",
+  "ice burn",
+  "sky drop",
+]);
+
+const PSYSHOCK_MOVES = new Set(["psyshock", "psystrike", "secret sword"]);
+
 const RECOIL_MOVES = new Set([
   "flare blitz",
   "brave bird",
@@ -287,15 +308,32 @@ function calcDamage(
   }
 
   const isPhys = move.category === MoveCategory.PHYSICAL;
-  let atk = effStat(attacker, isPhys ? Stat.ATK : Stat.SPATK);
-  if (isPhys && (attacker.ability === "huge power" || attacker.ability === "pure power")) {
-    atk *= 2.0;
+  let atk: number;
+  if (move.lowerName === "body press") {
+    atk = effStat(attacker, Stat.DEF);
+  } else if (move.lowerName === "foul play") {
+    atk = effStat(defender, Stat.ATK);
+  } else {
+    atk = effStat(attacker, isPhys ? Stat.ATK : Stat.SPATK);
+    if (isPhys && (attacker.ability === "huge power" || attacker.ability === "pure power")) {
+      atk *= 2.0;
+    }
   }
-  const def = effStat(defender, isPhys ? Stat.DEF : Stat.SPDEF);
+  const def = PSYSHOCK_MOVES.has(move.lowerName)
+    ? effStat(defender, Stat.DEF)
+    : effStat(defender, isPhys ? Stat.DEF : Stat.SPDEF);
 
   let power = move.power;
   if (attacker.ability === "technician" && power <= 60) {
     power *= 1.5;
+  }
+  // 2-turn charge moves give the opponent a free turn before firing (unless Sun for Solar Beam/Blade or Rain for Electro Shot)
+  const isTwoTurn =
+    TWO_TURN_CHARGE_MOVES.has(move.lowerName)
+    && !(weather === WeatherType.SUNNY && (move.lowerName === "solar beam" || move.lowerName === "solar blade"))
+    && !(weather === WeatherType.RAIN && move.lowerName === "electro shot");
+  if (isTwoTurn) {
+    power *= 0.45;
   }
   if (DOUBLE_HIT_MOVES.has(move.lowerName)) {
     power *= 2;

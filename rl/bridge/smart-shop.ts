@@ -455,12 +455,13 @@ export function pickSmartShopAction(
       : 0;
   const wave = battle?.waveIndex ?? 1;
   // Cover EVERY Gym/Boss wave (10, 20, ..., 200), EVERY Rival (8, 25, 55, 95, 145, 195),
-  // EVERY Evil Team Boss (115, 165), and EVERY Elite Four / Champion (182, 184, 186, 188, 190)!
+  // EVERY Evil Team Admin/Boss (114, 115, 164, 165), and EVERY Elite Four / Champion (182, 184, 186, 188, 190)!
   const upcomingMajorFight =
-    wave % 10 === 9 || new Set([7, 24, 54, 94, 114, 144, 164, 181, 183, 185, 187, 194]).has(wave);
-  const effectiveMaxPurchases = upcomingMajorFight ? Math.max(maxShopPurchasesPerWave, 3) : maxShopPurchasesPerWave;
-  const healThreshold = upcomingMajorFight ? 0.85 : 0.6;
-  const leadThreshold = upcomingMajorFight ? 0.92 : 0.7;
+    wave % 10 === 9 || new Set([7, 24, 54, 94, 113, 114, 144, 163, 164, 181, 183, 185, 187, 194]).has(wave);
+  // Before major Boss/Evil/Rival/E4 waves, allow buying up to 8 revives/heals so a rich team enters at full 6/6 HP!
+  const effectiveMaxPurchases = upcomingMajorFight ? 8 : Math.max(maxShopPurchasesPerWave, anyFainted ? 4 : 2);
+  const healThreshold = upcomingMajorFight ? 0.88 : 0.65;
+  const leadThreshold = upcomingMajorFight ? 0.95 : 0.75;
   const anyLowHp =
     aliveMons.some(p => p.hp / Math.max(1, p.getMaxHp?.() ?? 1) < healThreshold) || leadHpRatio < leadThreshold;
   const lowPpNeeded = hasLowPpOnCarry(aliveMons);
@@ -468,6 +469,9 @@ export function pickSmartShopAction(
   // 1 & 2. Buy Revive, Heal, PP Restore, or Pre-Boss X-Items from Shop if needed and affordable
   if (shopPurchasesThisWave < effectiveMaxPurchases) {
     if (anyFainted) {
+      // Prefer Sacred Ash (revives ALL fainted mons at once) or Max Revive when affordable
+      let bestRevIdx = -1;
+      let bestRevScore = -1;
       for (let i = 0; i < Math.min(6, shopOpts.length); i++) {
         const opt = shopOpts[i];
         const text = `${String(opt?.type?.name ?? "")} ${String((opt?.type as any)?.id ?? "")}`.toLowerCase();
@@ -476,11 +480,19 @@ export function pickSmartShopAction(
           && money >= (opt.cost ?? Number.POSITIVE_INFINITY)
           && (text.includes("revive") || text.includes("sacred_ash") || text.includes("sacred ash"))
         ) {
-          return {
-            action: ACTION_RANGES.SHOP_START + i,
-            label: `Smart Shop: Mua ${opt.type.name} (${opt.cost}₽)`,
-          };
+          const revScore = text.includes("sacred") ? 300 : text.includes("max") ? 200 : 100;
+          if (revScore > bestRevScore) {
+            bestRevScore = revScore;
+            bestRevIdx = i;
+          }
         }
+      }
+      if (bestRevIdx >= 0) {
+        const opt = shopOpts[bestRevIdx];
+        return {
+          action: ACTION_RANGES.SHOP_START + bestRevIdx,
+          label: `Smart Shop: Mua ${opt.type.name} (${opt.cost}₽)`,
+        };
       }
     }
 

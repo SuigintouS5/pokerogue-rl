@@ -452,7 +452,7 @@ class HeadlessPokeRogueSession {
 
       // Auto-handle SelectModifierPhase with Smart Shop Engine (keeps PPO 100% focused on combat!)
       if (activeName === "SelectModifierPhase") {
-        if (modPhaseAttempts >= 8) {
+        if (modPhaseAttempts >= 22) {
           try {
             scene.ui.clearText();
             scene.ui.setMode(UiMode.MESSAGE);
@@ -495,10 +495,10 @@ class HeadlessPokeRogueSession {
         }
         modPhaseAttempts++;
         const pick =
-          modPhaseAttempts >= 5
+          modPhaseAttempts >= 18
             ? {
                 action:
-                  ACTION_RANGES.REWARD_START + Math.min(modPhaseAttempts - 5, Math.max(0, rewardOptions.length - 1)),
+                  ACTION_RANGES.REWARD_START + Math.min(modPhaseAttempts - 18, Math.max(0, rewardOptions.length - 1)),
                 label: "Fallback reward",
               }
             : pickSmartShopAction(scene, rewardOptions, this.shopPurchasesThisWave, 2);
