@@ -843,7 +843,9 @@ export function buildStartersFromUnlockedPool(
 
       let score = c.carryScore * 0.55;
       if (c.hasPokerus && !teamHasPokerus) {
-        score += 55;
+        // Scale PokéRus bonus inversely with starter cost so cheap 1-3 cost carriers are valued
+        // without wasting half our 10-cost budget on an expensive awkward PokéRus mon.
+        score += c.cost <= 2 ? 50 : c.cost === 3 ? 35 : c.cost === 4 ? 18 : 8;
       }
       if (c.isUtility && !teamHasUtility && c.cost <= 3) {
         score += 38;
