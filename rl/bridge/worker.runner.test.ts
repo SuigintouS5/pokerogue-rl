@@ -319,6 +319,15 @@ class HeadlessPokeRogueSession {
 
       const phaseName = phase.phaseName;
 
+      if (phaseName === "ScanIvsPhase") {
+        try {
+          phase.end();
+        } catch {
+          pm.shiftPhase();
+        }
+        continue;
+      }
+
       if (phaseName === "GameOverPhase" || phaseName === "TitlePhase" || phaseName === "EndCardPhase") {
         const won = phaseName === "EndCardPhase" || wave > this.maxWave;
         return {
@@ -371,7 +380,11 @@ class HeadlessPokeRogueSession {
 
       // Auto-handle SelectModifierPhase with Smart Shop Engine (keeps PPO 100% focused on combat!)
       if (activeName === "SelectModifierPhase") {
-        if (scene.ui?.mode === UiMode.PARTY) {
+        if (
+          scene.ui?.mode === UiMode.PARTY
+          || scene.ui?.mode === UiMode.CONFIRM
+          || scene.ui?.mode === UiMode.OPTION_SELECT
+        ) {
           this.handleAuxiliaryUi();
           await new Promise(r => setImmediate(r));
           continue;
@@ -624,6 +637,7 @@ class HeadlessPokeRogueSession {
     this.game.scene.seed = seedStr;
     // v3: BattleStyle.SET eliminates pointless CheckSwitchPhase prompts between waves
     settings.general.battleStyle = BattleStyle.SET;
+    settings.general.hideIvScanner = true;
     this.shopPurchasesThisWave = 0;
 
     let eggsPulled = 0;

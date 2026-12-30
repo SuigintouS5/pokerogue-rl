@@ -251,19 +251,18 @@ export function executeAction(scene: BattleScene, actionId: number): ActionExecu
     if (actionId >= ACTION_RANGES.LEARN_REPLACE_START && actionId < ACTION_RANGES.LEARN_SKIP && pokemon && move) {
       const replaceIdx = actionId - ACTION_RANGES.LEARN_REPLACE_START;
       if (replaceIdx < pokemon.getMoveset().length) {
+        pokemon.setMove(replaceIdx, move.id);
+        scene.ui.clearText();
         scene.ui.setMode(UiMode.MESSAGE);
-        (learnPhase as any).learnMove(replaceIdx, move, pokemon);
+        learnPhase.end();
         return { executed: true };
       }
     }
 
-    // Skip learning move
+    // Skip learning move cleanly and synchronously (avoids async showTextPromise/confirm loops)
+    scene.ui.clearText();
     scene.ui.setMode(UiMode.MESSAGE);
-    if (typeof (learnPhase as any).rejectMoveAndEnd === "function" && pokemon && move) {
-      (learnPhase as any).rejectMoveAndEnd(move, pokemon);
-    } else {
-      learnPhase.end();
-    }
+    learnPhase.end();
     return { executed: true };
   }
 
