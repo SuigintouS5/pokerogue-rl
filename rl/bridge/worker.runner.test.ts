@@ -314,6 +314,7 @@ class HeadlessPokeRogueSession {
     let samePhaseTicks = 0;
     let modPhaseAttempts = 0;
     let lastPhaseObj: any = null;
+    const recentPhases: string[] = [];
     const MAX_PHASE_TICKS = 2000;
 
     while (guard < MAX_PHASE_TICKS) {
@@ -341,6 +342,12 @@ class HeadlessPokeRogueSession {
         lastPhaseObj = phase;
         samePhaseTicks = 0;
         modPhaseAttempts = 0;
+        recentPhases.push(
+          `${phase.phaseName}(e${(scene.getEnemyField?.() ?? []).filter(e => e && !e.isFainted()).length})`,
+        );
+        if (recentPhases.length > 12) {
+          recentPhases.shift();
+        }
       }
 
       const phaseName = phase.phaseName;
@@ -388,7 +395,12 @@ class HeadlessPokeRogueSession {
             terminated: true,
             truncated: true,
             won: false,
-            ctx: { phaseName, fieldIndex: 0, battleSteps: this.battleSteps, maxWave: this.maxWave },
+            ctx: {
+              phaseName: `${phaseName}(ERR:${String(err).slice(0, 120)})`,
+              fieldIndex: 0,
+              battleSteps: this.battleSteps,
+              maxWave: this.maxWave,
+            },
           };
         }
         // Wait for any async ui.setMode(UiMode.MESSAGE).then(() => super.end()) callbacks to complete
@@ -450,7 +462,11 @@ class HeadlessPokeRogueSession {
         modPhaseAttempts++;
         const pick =
           modPhaseAttempts >= 5
-            ? { action: ACTION_RANGES.REWARD_START + Math.min(modPhaseAttempts - 5, Math.max(0, rewardOptions.length - 1)), label: "Fallback reward" }
+            ? {
+                action:
+                  ACTION_RANGES.REWARD_START + Math.min(modPhaseAttempts - 5, Math.max(0, rewardOptions.length - 1)),
+                label: "Fallback reward",
+              }
             : pickSmartShopAction(scene, rewardOptions, this.shopPurchasesThisWave, 2);
         if (pick.action >= ACTION_RANGES.SHOP_START && pick.action < ACTION_RANGES.REROLL) {
           this.shopPurchasesThisWave++;
@@ -475,9 +491,20 @@ class HeadlessPokeRogueSession {
         if (activeName === "CommandPhase") {
           const aliveEnemies = (scene.getEnemyField?.() ?? []).filter(e => e && !e.isFainted());
           if (aliveEnemies.length === 0) {
-            try {
-              activePhase.end();
-            } catch {
+            const enemyParty = scene.getEnemyParty?.() ?? [];
+            const nextEnemySlot = enemyParty.findIndex(e => e && !e.isFainted() && !e.isOnField?.());
+            if (nextEnemySlot >= 0) {
+              pm.unshiftNew("SummonPhase", nextEnemySlot, false);
+              pm.shiftPhase();
+            } else {
+              // All enemies in this wave are already fainted — advance cleanly to the next wave!
+              pm.clearPhaseQueue();
+              pm.pushNew("BattleEndPhase", true);
+              pm.pushNew("EggLapsePhase");
+              if ((scene.currentBattle?.waveIndex ?? 1) % 10 !== 0) {
+                pm.pushNew("SelectModifierPhase");
+              }
+              pm.pushNew("NewBattlePhase");
               pm.shiftPhase();
             }
             await new Promise(r => setImmediate(r));
@@ -611,7 +638,7 @@ class HeadlessPokeRogueSession {
       }
     }
 
-    // Guard exceeded -> truncate episode cleanly with diagnostic phase:uiMode
+    // Guard exceeded -> truncate episode cleanly with diagnostic phase:uiMode + recent phase ring
     const stuckPhase = pm.getCurrentPhase()?.phaseName ?? "None";
     const stuckUi = UiMode[scene.ui?.mode as number] ?? String(scene.ui?.mode);
     return {
@@ -619,7 +646,7 @@ class HeadlessPokeRogueSession {
       truncated: true,
       won: false,
       ctx: {
-        phaseName: `Timeout(${stuckPhase}:${stuckUi})`,
+        phaseName: `Timeout(${stuckPhase}:${stuckUi} | ${recentPhases.join("->")})`,
         fieldIndex: 0,
         battleSteps: this.battleSteps,
         maxWave: this.maxWave,

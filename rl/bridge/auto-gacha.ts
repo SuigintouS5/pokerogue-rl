@@ -22,6 +22,7 @@ import { EFFECTIVE_STATS, Stat } from "#enums/stat";
 import { VoucherType } from "#enums/voucher-type";
 import type { Variant } from "#sprites/variant";
 import { EggData } from "#system/egg-data";
+import { RibbonData } from "#system/ribbon-data";
 import type { Starter, StarterMoveset } from "#types/save-data";
 import { scoreMoveForLearnset } from "./tactical-planner";
 
@@ -259,7 +260,16 @@ export function restoreMetaProgression(scene: BattleScene, snap: MetaProgression
     );
 
   if (snap.dexData) {
-    Object.assign(gd.dexData, reviveBigInts(snap.dexData));
+    const revivedDex = reviveBigInts(snap.dexData) as Record<string, any>;
+    for (const entry of Object.values(revivedDex)) {
+      if (entry && typeof entry === "object") {
+        entry.ribbons =
+          entry.ribbons instanceof RibbonData
+            ? entry.ribbons
+            : RibbonData.fromJSON(typeof entry.ribbons === "number" ? entry.ribbons : (entry.ribbons?.value ?? 0));
+      }
+    }
+    Object.assign(gd.dexData, revivedDex);
   }
   if (snap.starterData) {
     Object.assign(gd.starterData, reviveBigInts(snap.starterData));
