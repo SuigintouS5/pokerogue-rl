@@ -3,6 +3,7 @@ import { VALUE_REDUCTION_MAX } from "#app/constants";
 import { speciesDataRegistry } from "#app/global-species-data-registry";
 import { speciesEggMoves } from "#balance/egg-moves";
 import { getPassiveCandyCount, getSameSpeciesEggCandyCounts, getValueReductionCandyCounts } from "#balance/starters";
+import { allMoves } from "#data/data-lists";
 import { Egg, type IEggOptions } from "#data/egg";
 import { Gender } from "#data/gender";
 import { EggSourceType } from "#enums/egg-source-types";
@@ -13,6 +14,7 @@ import type { SpeciesId } from "#enums/species-id";
 import { VoucherType } from "#enums/voucher-type";
 import { EggData } from "#system/egg-data";
 import type { Starter, StarterMoveset } from "#types/save-data";
+import { scoreMoveForLearnset } from "./tactical-planner";
 
 export type GachaMachineName = "move_up" | "legendary_up" | "shiny_up";
 
@@ -431,16 +433,37 @@ export function buildStartersFromUnlockedPool(
       .map(m => m?.moveId ?? m?.getMove?.()?.id)
       .filter((m): m is MoveId => m !== undefined && m > 0);
 
-    // Prepend unlocked Egg Moves (up to 4 total moves) so the agent benefits from gacha upgrades!
-    const mergedMoves: MoveId[] = [];
-    for (const em of pick.unlockedEggMoves) {
-      if (!mergedMoves.includes(em) && mergedMoves.length < 4) {
-        mergedMoves.push(em);
+    // Smartly select the optimal 4 moves from unlocked Egg Moves + base moves
+    // (matching Atk/SpAtk bias, STAB, type coverage, Setup/Heal/Boss DoT, and dropping weak filler).
+    const eggMoveSet = new Set<MoveId>(pick.unlockedEggMoves);
+    const candidateIds: MoveId[] = [];
+    for (const m of [...pick.unlockedEggMoves, ...baseMoves]) {
+      if (!candidateIds.includes(m)) {
+        candidateIds.push(m);
       }
     }
-    for (const bm of baseMoves) {
-      if (!mergedMoves.includes(bm) && mergedMoves.length < 4) {
-        mergedMoves.push(bm);
+
+    const mergedMoves: MoveId[] = [];
+    const pickedMoveObjs: any[] = [];
+    const remainingIds = [...candidateIds];
+
+    while (mergedMoves.length < 4 && remainingIds.length > 0) {
+      let bestIdx = 0;
+      let bestScore = Number.NEGATIVE_INFINITY;
+      for (let i = 0; i < remainingIds.length; i++) {
+        const mid = remainingIds[i];
+        const mv = allMoves[mid];
+        const eggBonus = eggMoveSet.has(mid) ? 8 : 0;
+        const score = scoreMoveForLearnset(starterPokemon, mv, pickedMoveObjs) + eggBonus;
+        if (score > bestScore) {
+          bestScore = score;
+          bestIdx = i;
+        }
+      }
+      const chosenId = remainingIds.splice(bestIdx, 1)[0];
+      mergedMoves.push(chosenId);
+      if (allMoves[chosenId]) {
+        pickedMoveObjs.push(allMoves[chosenId]);
       }
     }
 

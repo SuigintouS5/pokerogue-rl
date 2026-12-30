@@ -434,9 +434,10 @@ function evaluateMonMatchup(mon: PlayerPokemon, enemies: EnemyPokemon[], include
 }
 
 /**
- * Score a move for `LearnMovePhase` (deciding whether to learn a new move and which old move to replace).
+ * Score a move for `LearnMovePhase` or starter Egg Move selection
+ * (deciding which 4 moves best fit a Pokemon's Atk/SpAtk, STAB, coverage, Setup/Heal/DoT).
  */
-function scoreMoveForLearnset(mon: PlayerPokemon, move: any, existingMoves: any[]): number {
+export function scoreMoveForLearnset(mon: PlayerPokemon, move: any, existingMoves: any[]): number {
   if (!move) {
     return -100;
   }
