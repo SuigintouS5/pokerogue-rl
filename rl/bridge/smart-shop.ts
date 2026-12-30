@@ -480,7 +480,6 @@ export function pickSmartShopAction(
     : [];
 
   const faintedCount = party.filter(p => p && p.isFainted()).length;
-  const anyFainted = faintedCount > 0;
   const aliveMons = party.filter(p => p && !p.isFainted());
   const avgHpRatio =
     aliveMons.length > 0
@@ -489,6 +488,8 @@ export function pickSmartShopAction(
           0,
         ) / aliveMons.length
       : 0;
+  const slot0 = party[0];
+  const slot0Fainted = Boolean(slot0?.isFainted());
   const lead = aliveMons[0];
   const leadHpRatio = lead ? Math.max(0, lead.hp) / Math.max(1, lead.getMaxHp?.() ?? 1) : 0;
   const minHpRatio =
@@ -504,33 +505,53 @@ export function pickSmartShopAction(
   const upcomingMajorFight =
     wave % 10 === 9 || new Set([7, 24, 54, 94, 113, 114, 144, 163, 164, 181, 183, 185, 187, 194]).has(wave);
   // Before major Boss/Evil/Rival/E4 waves, allow buying up to 8 revives/heals so a rich team enters at full 6/6 HP!
-  const effectiveMaxPurchases = upcomingMajorFight ? 8 : Math.max(maxShopPurchasesPerWave, anyFainted ? 4 : 2);
-  const healThreshold = upcomingMajorFight ? 0.88 : 0.65;
-  const leadThreshold = upcomingMajorFight ? 0.95 : 0.75;
-  const anyLowHp =
-    aliveMons.some(p => p.hp / Math.max(1, p.getMaxHp?.() ?? 1) < healThreshold) || leadHpRatio < leadThreshold;
+  const effectiveMaxPurchases = upcomingMajorFight ? 8 : Math.max(maxShopPurchasesPerWave, slot0Fainted ? 3 : 2);
+  const healThreshold = upcomingMajorFight ? 0.85 : 0.55;
+  const leadThreshold = upcomingMajorFight ? 0.92 : 0.55;
+
+  // Economy discipline: on regular waves, only spend money to revive Carry or when >=2 mons fainted,
+  // and only heal Carry (<55% HP) instead of burning 6,000₽ Full Restores on healthy bench mons!
+  const needRevive = upcomingMajorFight ? faintedCount > 0 : slot0Fainted || faintedCount >= 2;
+  const needHeal = upcomingMajorFight
+    ? aliveMons.some(p => p.hp / Math.max(1, p.getMaxHp?.() ?? 1) < healThreshold) || leadHpRatio < leadThreshold
+    : leadHpRatio < leadThreshold || (aliveMons.length <= 2 && minHpRatio < 0.5);
   const lowPpNeeded = hasLowPpOnCarry(aliveMons);
 
-  // 1 & 2. Buy Revive, Heal, PP Restore, or Pre-Boss X-Items from Shop if needed and affordable
+  // 1 & 2. Buy Cost-Efficient Revive, Heal, PP Restore, or Pre-Boss X-Items from Shop
   // Scan ALL shopOpts (0..shopOpts.length-1) so Revive, Max Revive, and Sacred Ash at slots 6+ are NEVER missed!
   if (shopPurchasesThisWave < effectiveMaxPurchases) {
-    if (anyFainted) {
-      // Prefer Sacred Ash (revives ALL fainted mons at once) or Max Revive when affordable
+    if (needRevive) {
+      // Cost-efficient revive choice:
+      // - Sacred Ash ONLY when >= 3 mons are fainted (otherwise huge waste of money!)
+      // - Max Revive when Carry/major fight AND we have comfortable money (>= 2.5x cost)
+      // - Regular Revive otherwise!
       let bestRevIdx = -1;
       let bestRevScore = -1;
       for (let i = 0; i < shopOpts.length; i++) {
         const opt = shopOpts[i];
+        const cost = opt?.cost ?? Number.POSITIVE_INFINITY;
         const text = `${String(opt?.type?.name ?? "")} ${String((opt?.type as any)?.id ?? "")}`.toLowerCase();
-        if (
-          opt?.type
-          && money >= (opt.cost ?? Number.POSITIVE_INFINITY)
-          && (text.includes("revive") || text.includes("sacred_ash") || text.includes("sacred ash"))
-        ) {
-          const revScore = text.includes("sacred") ? 300 : text.includes("max") ? 200 : 100;
-          if (revScore > bestRevScore) {
-            bestRevScore = revScore;
-            bestRevIdx = i;
-          }
+        if (!opt?.type || money < cost) {
+          continue;
+        }
+        const isSacred = text.includes("sacred_ash") || text.includes("sacred ash");
+        const isMaxRev = !isSacred && text.includes("max") && text.includes("revive");
+        const isRegRev = !isSacred && !isMaxRev && text.includes("revive");
+        if (!isSacred && !isMaxRev && !isRegRev) {
+          continue;
+        }
+
+        let revScore = 0;
+        if (isSacred) {
+          revScore = faintedCount >= 3 ? 300 : 10; // Never buy Sacred Ash for 1-2 fainted mons
+        } else if (isMaxRev) {
+          revScore = (upcomingMajorFight || slot0Fainted) && money >= cost * 2.5 ? 200 : 90;
+        } else {
+          revScore = 150;
+        }
+        if (revScore > bestRevScore) {
+          bestRevScore = revScore;
+          bestRevIdx = i;
         }
       }
       if (bestRevIdx >= 0) {
@@ -543,21 +564,68 @@ export function pickSmartShopAction(
       }
     }
 
-    if (anyLowHp) {
-      // Pick the best affordable healing potion (prefer stronger potion / Full Restore if affordable)
-      let bestShopIdx = -1;
-      let bestHealCost = -1;
+    if (needHeal && aliveMons.length > 0) {
+      // Match potion size to actual missing HP of the target mon (never buy a 6,000₽ Full Restore for 20% missing HP!)
+      const targetMon =
+        lead && leadHpRatio < leadThreshold
+          ? lead
+          : aliveMons.reduce((worst, p) => {
+              const rW = Math.max(0, worst.hp) / Math.max(1, worst.getMaxHp?.() ?? 1);
+              const rP = Math.max(0, p.hp) / Math.max(1, p.getMaxHp?.() ?? 1);
+              return rP < rW ? p : worst;
+            }, aliveMons[0]);
+      const tMaxHp = Math.max(1, targetMon.getMaxHp?.() ?? targetMon.stats?.[Stat.HP] ?? 1);
+      const missingHp = Math.max(0, tMaxHp - Math.max(0, targetMon.hp));
+      const missingPct = missingHp / tMaxHp;
+      const hasStatus = Boolean(targetMon.status?.effect);
+
+      let cheapestSufficientIdx = -1;
+      let cheapestSufficientCost = Number.POSITIVE_INFINITY;
+      let strongestFallbackIdx = -1;
+      let strongestFallbackHeal = -1;
+
       for (let i = 0; i < shopOpts.length; i++) {
         const opt = shopOpts[i];
+        const cost = opt?.cost ?? Number.POSITIVE_INFINITY;
         const text = `${String(opt?.type?.name ?? "")} ${String((opt?.type as any)?.id ?? "")}`.toLowerCase();
         const isHeal =
           !text.includes("revive")
           && (text.includes("potion") || text.includes("full_restore") || text.includes("full restore"));
-        if (opt?.type && isHeal && money >= (opt.cost ?? Number.POSITIVE_INFINITY) && (opt.cost ?? 0) > bestHealCost) {
-          bestHealCost = opt.cost ?? 0;
-          bestShopIdx = i;
+        if (!opt?.type || !isHeal || money < cost) {
+          continue;
+        }
+
+        const isFullRestore = text.includes("full_restore") || text.includes("full restore");
+        const isMaxPotion = text.includes("max_potion") || text.includes("max potion");
+        const isHyper = text.includes("hyper_potion") || text.includes("hyper potion");
+        const isSuper = text.includes("super_potion") || text.includes("super potion");
+
+        // Skip Full Restore if target has no status and Max Potion is cheaper/available, or if missingPct < 0.55
+        if (isFullRestore && !hasStatus && missingPct < 0.55) {
+          continue;
+        }
+
+        const estHeal =
+          isFullRestore || isMaxPotion
+            ? tMaxHp
+            : isHyper
+              ? Math.max(200, tMaxHp * 0.5)
+              : isSuper
+                ? Math.max(60, tMaxHp * 0.25)
+                : Math.max(20, tMaxHp * 0.15);
+
+        const coversNeed = estHeal >= missingHp * 0.75 && (!hasStatus || isFullRestore || missingPct < 0.35);
+        if (coversNeed && cost < cheapestSufficientCost) {
+          cheapestSufficientCost = cost;
+          cheapestSufficientIdx = i;
+        }
+        if (estHeal > strongestFallbackHeal) {
+          strongestFallbackHeal = estHeal;
+          strongestFallbackIdx = i;
         }
       }
+
+      const bestShopIdx = cheapestSufficientIdx >= 0 ? cheapestSufficientIdx : strongestFallbackIdx;
       if (bestShopIdx >= 0) {
         const opt = shopOpts[bestShopIdx];
         return {
