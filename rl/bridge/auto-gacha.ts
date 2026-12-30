@@ -231,6 +231,66 @@ export function runAutoGacha(scene: BattleScene, machine: GachaMachineName = "mo
 }
 
 /**
+ * Spend ALL available Vouchers & Same-Species Candy Eggs on `machine`, hatch every egg
+ * via PokéRogue's real `Egg.generatePlayerPokemon()` + `setPokemonCaught` + `setEggMoveUnlocked`,
+ * and auto-unlock Passives & Cost Reductions!
+ */
+export async function spendAndHatchAllVouchers(
+  scene: BattleScene,
+  machine: GachaMachineName = "move_up",
+): Promise<AutoGachaSummary & { totalHatched: number }> {
+  const gd = scene.gameData;
+  let totalPulled = 0;
+  let totalHatched = 0;
+  let totalPassives = 0;
+  let totalCostReds = 0;
+  let totalSpeciesEggs = 0;
+
+  for (let round = 0; round < 30; round++) {
+    const res = runAutoGacha(scene, machine);
+    totalPulled += res.eggsPulled;
+    totalPassives += res.passivesUnlocked;
+    totalCostReds += res.costReductionsBought;
+    totalSpeciesEggs += res.speciesEggsBought;
+
+    const eggs = [...(gd.eggs ?? [])];
+    if (eggs.length === 0) {
+      break;
+    }
+    gd.eggs = [];
+
+    for (const egg of eggs) {
+      try {
+        const pokemon = egg.generatePlayerPokemon();
+        const eggMoveIndex = egg.eggMoveIndex;
+        gd.updateSpeciesDexIvs(pokemon.species.speciesId, pokemon.ivs);
+        await gd.setPokemonCaught(pokemon, true, true);
+        await gd.setEggMoveUnlocked(pokemon.species, eggMoveIndex);
+        totalHatched++;
+      } catch {
+        // skip any malformed egg safely
+      }
+    }
+  }
+
+  // Final candy sweep after all eggs hatch
+  const finalCandy = runAutoCandyUpgrades(scene);
+  totalPassives += finalCandy.passivesUnlocked;
+  totalCostReds += finalCandy.costReductionsBought;
+  totalSpeciesEggs += finalCandy.speciesEggsBought;
+
+  const stats = countMetaStats(scene);
+  return {
+    eggsPulled: totalPulled,
+    totalHatched,
+    passivesUnlocked: totalPassives,
+    costReductionsBought: totalCostReds,
+    speciesEggsBought: totalSpeciesEggs,
+    ...stats,
+  };
+}
+
+/**
  * Snapshot persistent meta-progression (`dexData`, `starterData`, `voucherCounts`, `eggs`)
  * so it survives `GameManager` resets across episodes.
  */
@@ -887,7 +947,7 @@ export function buildStartersFromUnlockedPool(
       }
 
       let score = c.carryScore * 0.55;
-      // Slot 1 & Slot 2: strongly favor high-tier Co-Carries when budget allows,
+      // Slot 1 & Slot 2: strongly favor high-tier Co-Carries (especially Passive + 4-Egg-Move 600-BST powerhouses like Garchomp/Aegislash!)
       // OR pack cheap 0.25-1.0 cost Shiny/Utility supports when an 8-cost Hyper-Carry leaves <= 2.5 budget!
       if (remainingCost <= 2.5 && chosen.length <= 2) {
         if (c.cost <= 0.5) {
@@ -896,7 +956,8 @@ export function buildStartersFromUnlockedPool(
           score += 25;
         }
       } else if (chosen.length <= 2 && c.baseCost >= 4) {
-        score += 65;
+        const hasPassiveCoCarry = Boolean(((starterData as any)[c.speciesId]?.passiveAttr ?? 0) & PassiveAttr.UNLOCKED);
+        score += hasPassiveCoCarry ? 105 : 70;
       }
       if (c.hasPokerus && !teamHasPokerus) {
         // Scale PokéRus bonus inversely with starter cost so cheap 1-3 cost carriers are valued

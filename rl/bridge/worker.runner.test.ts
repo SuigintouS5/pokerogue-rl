@@ -27,6 +27,7 @@ import {
   restoreMetaProgression,
   runAutoGacha,
   snapshotMetaProgression,
+  spendAndHatchAllVouchers,
 } from "./auto-gacha";
 import { ACTION_COUNT, ACTION_RANGES, type RlRequest, type RlResetRequest, type RlStepResponse } from "./protocol";
 import {
@@ -1021,6 +1022,22 @@ class HeadlessPokeRogueSession {
       },
     };
   }
+  public async gachaAll(metaSavePath?: string): Promise<any> {
+    if (!this.initialized) {
+      await this.init();
+    }
+    const p = metaSavePath || this.metaSavePath;
+    if (p && fs.existsSync(p)) {
+      const loaded = JSON.parse(fs.readFileSync(p, "utf8")) as MetaProgressionSnapshot;
+      restoreMetaProgression(this.game.scene, loaded);
+    }
+    const summary = await spendAndHatchAllVouchers(this.game.scene, "move_up");
+    this.metaSnap = snapshotMetaProgression(this.game.scene);
+    if (p) {
+      fs.writeFileSync(p, JSON.stringify(this.metaSnap));
+    }
+    return { ok: true, summary };
+  }
 }
 
 test("rl-headless-worker", async () => {
@@ -1054,7 +1071,9 @@ test("rl-headless-worker", async () => {
                 ? await session.reset(req)
                 : req.cmd === "planner_step"
                   ? await session.plannerStep()
-                  : await session.step(req.action);
+                  : (req as any).cmd === "gacha_all"
+                    ? await session.gachaAll((req as any).meta_save_path)
+                    : await session.step(req.action);
             socket.write(`${JSON.stringify(res)}\n`);
           } catch (err) {
             const errRes = { error: String(err) };

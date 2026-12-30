@@ -548,6 +548,48 @@ function scoreRewardItem(
     score += 42;
   }
 
+  // Stat-Matched Setup TM Bonus: if our Carry lacks a Setup move, strongly prioritize TMs like Calm Mind / Nasty Plot / Swords Dance / Dragon Dance!
+  if (carry && (text.includes("tm_") || text.includes("tm ") || type.moveId !== undefined)) {
+    const isSpecSetupTm =
+      text.includes("calm_mind")
+      || text.includes("calm mind")
+      || text.includes("nasty_plot")
+      || text.includes("nasty plot")
+      || text.includes("quiver_dance")
+      || text.includes("quiver dance");
+    const isPhysSetupTm =
+      text.includes("swords_dance")
+      || text.includes("swords dance")
+      || text.includes("dragon_dance")
+      || text.includes("dragon dance")
+      || text.includes("bulk_up")
+      || text.includes("bulk up")
+      || text.includes("coil")
+      || text.includes("shift_gear")
+      || text.includes("shift gear");
+    if (isSpecSetupTm || isPhysSetupTm) {
+      const atk = carry.stats?.[Stat.ATK] ?? 10;
+      const spatk = carry.stats?.[Stat.SPATK] ?? 10;
+      const matchesCarry = (isSpecSetupTm && spatk >= atk) || (isPhysSetupTm && atk >= spatk);
+      const carryAlreadyHasSetup = (carry.getMoveset?.() ?? []).some(pm => {
+        const n = String(pm?.getMove?.()?.name ?? "").toLowerCase();
+        return (
+          n === "calm mind"
+          || n === "nasty plot"
+          || n === "quiver dance"
+          || n === "swords dance"
+          || n === "dragon dance"
+          || n === "shell smash"
+          || n === "bulk up"
+          || n === "coil"
+        );
+      });
+      if (matchesCarry && !carryAlreadyHasSetup) {
+        score += 75;
+      }
+    }
+  }
+
   // PP Up & PP Max: huge permanent value for low-PP Carry nukes (Dragon Energy 5->8 PP, Fusion Flare 5->8 PP, Core Enforcer 10->16 PP!)
   const isPpMax = text.includes("pp_max") || text.includes("pp max");
   const isPpUp = !isPpMax && (text.includes("pp_up") || text.includes("pp up"));
