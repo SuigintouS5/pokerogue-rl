@@ -312,6 +312,7 @@ class HeadlessPokeRogueSession {
     const pm = scene.phaseManager;
     let guard = 0;
     let samePhaseTicks = 0;
+    let modPhaseAttempts = 0;
     let lastPhaseObj: any = null;
     const MAX_PHASE_TICKS = 2000;
 
@@ -339,6 +340,7 @@ class HeadlessPokeRogueSession {
       } else {
         lastPhaseObj = phase;
         samePhaseTicks = 0;
+        modPhaseAttempts = 0;
       }
 
       const phaseName = phase.phaseName;
@@ -404,11 +406,24 @@ class HeadlessPokeRogueSession {
 
       // Auto-handle SelectModifierPhase with Smart Shop Engine (keeps PPO 100% focused on combat!)
       if (activeName === "SelectModifierPhase") {
+        if (modPhaseAttempts >= 8) {
+          try {
+            scene.ui.clearText();
+            scene.ui.setMode(UiMode.MESSAGE);
+            activePhase.end();
+          } catch {
+            // ignore
+          }
+          modPhaseAttempts = 0;
+          await new Promise(r => setImmediate(r));
+          continue;
+        }
         if (
           scene.ui?.mode === UiMode.PARTY
           || scene.ui?.mode === UiMode.CONFIRM
           || scene.ui?.mode === UiMode.OPTION_SELECT
         ) {
+          modPhaseAttempts++;
           this.handleAuxiliaryUi();
           await new Promise(r => setImmediate(r));
           continue;
@@ -432,7 +447,11 @@ class HeadlessPokeRogueSession {
           }
           continue;
         }
-        const pick = pickSmartShopAction(scene, rewardOptions, this.shopPurchasesThisWave, 2);
+        modPhaseAttempts++;
+        const pick =
+          modPhaseAttempts >= 5
+            ? { action: ACTION_RANGES.REWARD_START + Math.min(modPhaseAttempts - 5, Math.max(0, rewardOptions.length - 1)), label: "Fallback reward" }
+            : pickSmartShopAction(scene, rewardOptions, this.shopPurchasesThisWave, 2);
         if (pick.action >= ACTION_RANGES.SHOP_START && pick.action < ACTION_RANGES.REROLL) {
           this.shopPurchasesThisWave++;
         }
@@ -454,6 +473,16 @@ class HeadlessPokeRogueSession {
 
       if (DECISION_PHASES.has(activeName)) {
         if (activeName === "CommandPhase") {
+          const aliveEnemies = (scene.getEnemyField?.() ?? []).filter(e => e && !e.isFainted());
+          if (aliveEnemies.length === 0) {
+            try {
+              activePhase.end();
+            } catch {
+              pm.shiftPhase();
+            }
+            await new Promise(r => setImmediate(r));
+            continue;
+          }
           const fieldIndex = (activePhase as any).getFieldIndex?.() ?? 0;
           return {
             terminated: false,
