@@ -129,6 +129,65 @@ const MULTI_HIT_MOVES = new Set([
   "population bomb",
 ]);
 
+const HP_SCALED_MOVES = new Set(["dragon energy", "eruption", "water spout"]);
+
+const DOUBLE_ALLY_AOE_MOVES = new Set([
+  "earthquake",
+  "surf",
+  "discharge",
+  "lava plume",
+  "sludge wave",
+  "boomburst",
+  "bulldoze",
+  "magnitude",
+  "petal blizzard",
+  "brutal swing",
+  "explosion",
+  "self-destruct",
+  "parabolic charge",
+  "searing shot",
+  "sparkling aria",
+  "mind blown",
+  "misty explosion",
+]);
+
+const DOUBLE_ENEMY_AOE_MOVES = new Set([
+  "dragon energy",
+  "eruption",
+  "water spout",
+  "rock slide",
+  "heat wave",
+  "dazzling gleam",
+  "blizzard",
+  "hyper voice",
+  "muddy water",
+  "razor leaf",
+  "swift",
+  "air cutter",
+  "icy wind",
+  "snarl",
+  "make it rain",
+  "astral barrage",
+  "bleakwind storm",
+  "springtide storm",
+  "sandsear storm",
+  "wildbolt storm",
+  "origin pulse",
+  "precipice blades",
+  "diamond storm",
+  "glaciate",
+  "electroweb",
+  "struggle bug",
+  "acid",
+  "twister",
+  "powder snow",
+  "bubble",
+  "disarming voice",
+  "overdrive",
+]);
+
+const DOUBLE_OHKO_MOVES = new Set(["fissure", "sheer cold", "guillotine", "horn drill"]);
+
 const RECHARGE_MOVES = new Set([
   "eternabeam",
   "hyper beam",
@@ -422,6 +481,9 @@ function calcDamage(
     : effStat(defender, isPhys ? Stat.DEF : Stat.SPDEF, ignoreDefStages);
 
   let power = move.power;
+  if (HP_SCALED_MOVES.has(move.lowerName)) {
+    power = Math.max(1, Math.floor(power * (Math.max(0, attacker.hp) / Math.max(1, attacker.maxHp))));
+  }
   if (hasAbility(attacker, "technician") && power <= 60) {
     power *= 1.5;
   }
@@ -1515,5 +1577,851 @@ export function runAlphaBetaSearch(
     nodesSearched,
     prunes,
     candidates: bestCandidates,
+  };
+}
+
+// ============================================================================
+// DOUBLE BATTLE (2v2 & WAVE 200 ETERNAMAX 2v1) JOINT ALPHA-BETA SEARCH
+// ============================================================================
+
+interface DoubleSimState {
+  playerParty: SimMon[];
+  enemyParty: SimMon[];
+  pSlots: [number, number]; // indices into playerParty (-1 if empty)
+  eSlots: [number, number]; // indices into enemyParty (-1 if empty)
+  weather: WeatherType;
+  terrain: TerrainType;
+  turns: number;
+  ppSpent: number;
+}
+
+interface DoubleSlotAction {
+  action: number; // MOVE_T0 (0..3), MOVE_T1 (4..7), or SWITCH_START+slot (8..13)
+  label: string;
+  hint: number;
+}
+
+interface CachedDoublePartnerPlan {
+  turnKey: string;
+  slot1Action: number;
+  slot1Label: string;
+  score: number;
+  depthReached: number;
+  prunes: number;
+}
+
+let cachedDoublePartnerPlan: CachedDoublePartnerPlan | null = null;
+
+function cloneDoubleState(s: DoubleSimState): DoubleSimState {
+  return {
+    playerParty: s.playerParty.map(cloneMon),
+    enemyParty: s.enemyParty.map(cloneMon),
+    pSlots: [s.pSlots[0], s.pSlots[1]],
+    eSlots: [s.eSlots[0], s.eSlots[1]],
+    weather: s.weather,
+    terrain: s.terrain,
+    turns: s.turns,
+    ppSpent: s.ppSpent,
+  };
+}
+
+function getDoubleSlotActions(
+  state: DoubleSimState,
+  slotIdx: 0 | 1,
+  allowSwitch: boolean,
+  maxMoves = 4,
+): DoubleSlotAction[] {
+  const pIdx = state.pSlots[slotIdx];
+  if (pIdx < 0) {
+    return [];
+  }
+  const pMon = state.playerParty[pIdx];
+  if (!pMon || pMon.hp <= 0) {
+    return [];
+  }
+  const allyIdx = state.pSlots[slotIdx === 0 ? 1 : 0];
+  const ally = allyIdx >= 0 && state.playerParty[allyIdx]?.hp > 0 ? state.playerParty[allyIdx] : null;
+  const e0 =
+    state.eSlots[0] >= 0 && state.enemyParty[state.eSlots[0]]?.hp > 0 ? state.enemyParty[state.eSlots[0]] : null;
+  const e1 =
+    state.eSlots[1] >= 0 && state.enemyParty[state.eSlots[1]]?.hp > 0 ? state.enemyParty[state.eSlots[1]] : null;
+  const aliveEnemies: Array<{ mon: SimMon; base: number; tag: string }> = [];
+  if (e0) {
+    aliveEnemies.push({ mon: e0, base: ACTION_RANGES.MOVE_T0_START, tag: e1 ? " → Địch 1" : "" });
+  }
+  if (e1) {
+    aliveEnemies.push({ mon: e1, base: ACTION_RANGES.MOVE_T1_START, tag: " → Địch 2" });
+  }
+  if (aliveEnemies.length === 0) {
+    return [];
+  }
+
+  const isMultiBarBoss = aliveEnemies.some(e => e.mon.bossSegments > 1);
+  const actions: DoubleSlotAction[] = [];
+  let hasPositiveDamage = false;
+
+  for (const mv of pMon.moves) {
+    if (!mv.usable || mv.pp <= 0) {
+      continue;
+    }
+    const isAllyAoe = DOUBLE_ALLY_AOE_MOVES.has(mv.lowerName);
+    const isEnemyAoe = isAllyAoe || DOUBLE_ENEMY_AOE_MOVES.has(mv.lowerName);
+
+    // For AoE moves, only emit once (targeting first alive enemy) since it hits all enemies anyway
+    const targetsForMove = isEnemyAoe ? [aliveEnemies[0]] : aliveEnemies;
+    for (const { mon: target, base, tag } of targetsForMove) {
+      if (mv.category === MoveCategory.STATUS) {
+        if (HEAL_MOVES.has(mv.lowerName)) {
+          if (pMon.hp / pMon.maxHp < 0.55) {
+            actions.push({ action: base + mv.index, label: `${mv.name}${tag}`, hint: 75 });
+          }
+          continue;
+        }
+        if (mv.lowerName === "leech seed" && !target.seeded && !target.types.includes(PokemonType.GRASS)) {
+          actions.push({
+            action: base + mv.index,
+            label: `${mv.name}${tag}`,
+            hint: target.bossSegments > 1 ? 160 : 40,
+          });
+          continue;
+        }
+        if (
+          (mv.lowerName === "will-o-wisp"
+            || mv.lowerName === "spore"
+            || mv.lowerName === "sleep powder"
+            || mv.lowerName === "dark void")
+          && target.status === StatusEffect.NONE
+        ) {
+          actions.push({
+            action: base + mv.index,
+            label: `${mv.name}${tag}`,
+            hint: target.bossSegments > 1 ? 110 : 50,
+          });
+          continue;
+        }
+        const isPhysSetup = PHYSICAL_SETUP_MOVES.has(mv.lowerName);
+        const isSpecSetup = SPECIAL_SETUP_MOVES.has(mv.lowerName);
+        if (isPhysSetup || isSpecSetup || mv.lowerName === "shell smash") {
+          if (pMon.hp / pMon.maxHp < 0.55) {
+            continue;
+          }
+          if (isPhysSetup && (pMon.stats[Stat.SPATK] > pMon.stats[Stat.ATK] * 1.2 || pMon.stages[Stat.ATK] >= 2)) {
+            continue;
+          }
+          if (isSpecSetup && (pMon.stats[Stat.ATK] > pMon.stats[Stat.SPATK] * 1.2 || pMon.stages[Stat.SPATK] >= 2)) {
+            continue;
+          }
+          actions.push({ action: base + mv.index, label: `${mv.name}${tag}`, hint: 55 });
+        }
+        continue;
+      }
+
+      if (
+        (mv.lowerName === "dream eater" && target.status !== StatusEffect.SLEEP)
+        || (DOUBLE_OHKO_MOVES.has(mv.lowerName) && target.bossSegments > 1)
+      ) {
+        continue;
+      }
+
+      const effAcc = getEffectiveAccuracy(pMon, mv, target, state.weather);
+      const spreadMult = isEnemyAoe && aliveEnemies.length > 1 ? 0.75 : 1.0;
+      const dmg = calcDamage(pMon, mv, target, state.weather, state.terrain, true) * spreadMult;
+      if (dmg <= 0 && !isEnemyAoe) {
+        continue;
+      }
+      hasPositiveDamage = true;
+
+      let hint = (dmg / Math.max(1, target.hp)) * 160;
+      if (isEnemyAoe && aliveEnemies.length > 1) {
+        const other = aliveEnemies[1].mon;
+        hint +=
+          ((calcDamage(pMon, mv, other, state.weather, state.terrain, true) * 0.75) / Math.max(1, other.hp)) * 120;
+      }
+      if (isAllyAoe && ally) {
+        const allyDmg = calcDamage(pMon, mv, ally, state.weather, state.terrain, false) * 0.75;
+        hint -= (allyDmg / Math.max(1, ally.hp)) * 190;
+      }
+      if (RECHARGE_MOVES.has(mv.lowerName) && dmg < target.hp) {
+        hint -= 110;
+      }
+      if (
+        (mv.lowerName === "sappy seed" && !target.seeded && !target.types.includes(PokemonType.GRASS))
+        || (mv.lowerName === "salt cure" && !target.seeded)
+      ) {
+        hint += target.bossSegments > 1 ? 150 : 35;
+      }
+      const accTag = effAcc < 0.999 ? ` ${Math.round(effAcc * 100)}%` : "";
+      const pct = Math.min(100, Math.round((dmg / Math.max(1, target.hp)) * 100));
+      actions.push({
+        action: base + mv.index,
+        label: `${mv.name}${tag} [~${pct}%${accTag}]`,
+        hint,
+      });
+    }
+  }
+
+  actions.sort((a, b) => b.hint - a.hint);
+  const trimmed = actions.slice(0, maxMoves);
+
+  // Allow 1 best switch ONLY if walled (no positive damage) OR in non-Boss 2v2 when matchup is bad
+  if (allowSwitch && (!hasPositiveDamage || !isMultiBarBoss)) {
+    let bestSwitch: DoubleSlotAction | null = null;
+    for (let i = 0; i < state.playerParty.length; i++) {
+      if (i === state.pSlots[0] || i === state.pSlots[1]) {
+        continue;
+      }
+      const bench = state.playerParty[i];
+      if (!bench || bench.hp <= 0 || bench.hp / bench.maxHp < 0.4) {
+        continue;
+      }
+      let bestBenchDmg = 0;
+      for (const mv of bench.moves) {
+        if (mv.pp > 0 && mv.category !== MoveCategory.STATUS && mv.power > 0) {
+          for (const { mon: e } of aliveEnemies) {
+            bestBenchDmg = Math.max(
+              bestBenchDmg,
+              calcDamage(bench, mv, e, state.weather, state.terrain, true) / Math.max(1, e.hp),
+            );
+          }
+        }
+      }
+      if (bestBenchDmg <= 0) {
+        continue;
+      }
+      const swHint = bestBenchDmg * 100 - 30;
+      if (!bestSwitch || swHint > bestSwitch.hint) {
+        bestSwitch = { action: ACTION_RANGES.SWITCH_START + i, label: `Đổi → ${bench.name}`, hint: swHint };
+      }
+    }
+    if (bestSwitch && (!hasPositiveDamage || bestSwitch.hint > (trimmed[0]?.hint ?? -999) + 35)) {
+      trimmed.push(bestSwitch);
+    }
+  }
+
+  if (trimmed.length === 0) {
+    trimmed.push({ action: ACTION_RANGES.MOVE_T0_START, label: "Struggle", hint: -50 });
+  }
+  return trimmed;
+}
+
+function applyDoubleMove(
+  attacker: SimMon,
+  move: SimMove,
+  primaryTarget: SimMon | null,
+  allOpponents: SimMon[],
+  ally: SimMon | null,
+  weather: WeatherType,
+  terrain: TerrainType,
+): void {
+  if (attacker.hp <= 0 || attacker.status === StatusEffect.SLEEP) {
+    return;
+  }
+  if (move.category === MoveCategory.STATUS) {
+    if (primaryTarget && primaryTarget.hp > 0) {
+      applyMoveEffect(attacker, move, primaryTarget, weather, terrain);
+    } else if (
+      HEAL_MOVES.has(move.lowerName)
+      || PHYSICAL_SETUP_MOVES.has(move.lowerName)
+      || SPECIAL_SETUP_MOVES.has(move.lowerName)
+      || move.lowerName === "shell smash"
+    ) {
+      applyMoveEffect(attacker, move, attacker, weather, terrain);
+    }
+    return;
+  }
+
+  const isAllyAoe = DOUBLE_ALLY_AOE_MOVES.has(move.lowerName);
+  const isEnemyAoe = isAllyAoe || DOUBLE_ENEMY_AOE_MOVES.has(move.lowerName);
+
+  if (isEnemyAoe) {
+    const aliveOpps = allOpponents.filter(m => m.hp > 0);
+    const totalTargets = aliveOpps.length + (isAllyAoe && ally && ally.hp > 0 ? 1 : 0);
+    const spreadMult = totalTargets > 1 ? 0.75 : 1.0;
+    if (move.pp > 0) {
+      move.pp--;
+    }
+    for (const opp of aliveOpps) {
+      const dmg = calcDamage(attacker, move, opp, weather, terrain, true) * spreadMult;
+      if (dmg > 0) {
+        opp.hp = Math.max(0, opp.hp - dmg);
+        if (opp.bossSegments > 1 && opp.hp > 0) {
+          const segSize = opp.maxHp / opp.bossSegments;
+          opp.bossSegmentIndex = Math.max(0, Math.ceil(opp.hp / segSize) - 1);
+        }
+        if (opp.hp <= 0 && opp.reviverSeed) {
+          opp.reviverSeed = false;
+          opp.hp = opp.maxHp * 0.5;
+        }
+      }
+    }
+    if (isAllyAoe && ally && ally.hp > 0) {
+      const allyDmg = calcDamage(attacker, move, ally, weather, terrain, false) * spreadMult;
+      if (allyDmg > 0) {
+        ally.hp = Math.max(0, ally.hp - allyDmg);
+        if (ally.hp <= 0 && ally.reviverSeed) {
+          ally.reviverSeed = false;
+          ally.hp = ally.maxHp * 0.5;
+        }
+      }
+    }
+    return;
+  }
+
+  const target = primaryTarget && primaryTarget.hp > 0 ? primaryTarget : (allOpponents.find(m => m.hp > 0) ?? null);
+  if (target) {
+    applyMoveEffect(attacker, move, target, weather, terrain);
+  }
+}
+
+function pickBestDoubleAutoReplacement(state: DoubleSimState, isPlayer: boolean): number {
+  const party = isPlayer ? state.playerParty : state.enemyParty;
+  const activeSlots = isPlayer ? state.pSlots : state.eSlots;
+  const oppParty = isPlayer ? state.enemyParty : state.playerParty;
+  const oppSlots = isPlayer ? state.eSlots : state.pSlots;
+  const opp = oppSlots.map(i => (i >= 0 ? oppParty[i] : null)).find(m => m && m.hp > 0) ?? null;
+
+  let bestIdx = -1;
+  let bestScore = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < party.length; i++) {
+    if (i === activeSlots[0] || i === activeSlots[1] || party[i].hp <= 0) {
+      continue;
+    }
+    const m = party[i];
+    let dmgScore = 0;
+    if (opp) {
+      for (const mv of m.moves) {
+        if (mv.pp > 0 && mv.power > 0) {
+          dmgScore = Math.max(
+            dmgScore,
+            calcDamage(m, mv, opp, state.weather, state.terrain, true) / Math.max(1, opp.hp),
+          );
+        }
+      }
+    }
+    const score = dmgScore * 100 + (m.hp / m.maxHp) * 30;
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
+function simulateDoubleTurn(
+  state: DoubleSimState,
+  pAct0: number,
+  pAct1: number,
+  eChoice0: { moveIdx: number; targetSlot: 0 | 1 } | null,
+  eChoice1: { moveIdx: number; targetSlot: 0 | 1 } | null,
+): DoubleSimState {
+  const next = cloneDoubleState(state);
+  next.turns += 1;
+
+  // 1. Execute player switches first (standard Pokémon turn order)
+  const pActs = [pAct0, pAct1];
+  for (let s = 0; s < 2; s++) {
+    const act = pActs[s];
+    if (act >= ACTION_RANGES.SWITCH_START && act < ACTION_RANGES.BALL_T0_START) {
+      const targetPartyIdx = act - ACTION_RANGES.SWITCH_START;
+      if (
+        targetPartyIdx >= 0
+        && targetPartyIdx < next.playerParty.length
+        && next.playerParty[targetPartyIdx].hp > 0
+        && targetPartyIdx !== next.pSlots[0]
+        && targetPartyIdx !== next.pSlots[1]
+      ) {
+        const oldIdx = next.pSlots[s];
+        if (oldIdx >= 0) {
+          const oldMon = next.playerParty[oldIdx];
+          if (hasAbility(oldMon, "regenerator") && oldMon.hp > 0) {
+            oldMon.hp = Math.min(oldMon.maxHp, oldMon.hp + oldMon.maxHp * 0.33);
+          }
+          oldMon.stages = [0, 0, 0, 0, 0, 0];
+        }
+        next.pSlots[s] = targetPartyIdx;
+      }
+    }
+  }
+
+  // 2. Collect all attacking actions and sort by (priority, effectiveSpeed)
+  type TurnActor = {
+    isPlayer: boolean;
+    slot: 0 | 1;
+    move: SimMove;
+    targetSlot: 0 | 1;
+    prio: number;
+    spd: number;
+  };
+  const queue: TurnActor[] = [];
+
+  for (let s = 0 as 0 | 1; s < 2; s = (s + 1) as 0 | 1) {
+    const act = pActs[s];
+    const pIdx = next.pSlots[s];
+    if (act < 0 || act >= ACTION_RANGES.SWITCH_START || pIdx < 0) {
+      continue;
+    }
+    const mon = next.playerParty[pIdx];
+    if (!mon || mon.hp <= 0) {
+      continue;
+    }
+    const isT1 = act >= ACTION_RANGES.MOVE_T1_START;
+    const moveIdx = isT1 ? act - ACTION_RANGES.MOVE_T1_START : act - ACTION_RANGES.MOVE_T0_START;
+    const mv = mon.moves[moveIdx];
+    if (!mv) {
+      continue;
+    }
+    next.ppSpent += mv.maxPp <= 10 ? 1.5 : 1.0;
+    queue.push({
+      isPlayer: true,
+      slot: s,
+      move: mv,
+      targetSlot: isT1 ? 1 : 0,
+      prio: mv.priority ?? 0,
+      spd: effStat(mon, Stat.SPD),
+    });
+  }
+
+  const eChoices = [eChoice0, eChoice1];
+  for (let s = 0 as 0 | 1; s < 2; s = (s + 1) as 0 | 1) {
+    const ch = eChoices[s];
+    const eIdx = next.eSlots[s];
+    if (!ch || ch.moveIdx < 0 || eIdx < 0) {
+      continue;
+    }
+    const mon = next.enemyParty[eIdx];
+    if (!mon || mon.hp <= 0) {
+      continue;
+    }
+    const mv = mon.moves[ch.moveIdx];
+    if (!mv) {
+      continue;
+    }
+    queue.push({
+      isPlayer: false,
+      slot: s,
+      move: mv,
+      targetSlot: ch.targetSlot,
+      prio: mv.priority ?? 0,
+      spd: effStat(mon, Stat.SPD),
+    });
+  }
+
+  queue.sort((a, b) => (b.prio === a.prio ? b.spd - a.spd : b.prio - a.prio));
+
+  for (const actor of queue) {
+    if (actor.isPlayer) {
+      const pIdx = next.pSlots[actor.slot];
+      if (pIdx < 0) {
+        continue;
+      }
+      const pMon = next.playerParty[pIdx];
+      if (!pMon || pMon.hp <= 0) {
+        continue;
+      }
+      const allyIdx = next.pSlots[actor.slot === 0 ? 1 : 0];
+      const ally = allyIdx >= 0 ? next.playerParty[allyIdx] : null;
+      const eOpps = next.eSlots.map(i => (i >= 0 ? next.enemyParty[i] : null)).filter((m): m is SimMon => Boolean(m));
+      const primary = next.eSlots[actor.targetSlot] >= 0 ? next.enemyParty[next.eSlots[actor.targetSlot]] : null;
+      applyDoubleMove(pMon, actor.move, primary, eOpps, ally, next.weather, next.terrain);
+
+      // Recharge move penalty if any enemy survives!
+      if (RECHARGE_MOVES.has(actor.move.lowerName) && pMon.hp > 0 && next.enemyParty.some(m => m.hp > 0)) {
+        pMon.hp = Math.max(0, pMon.hp - pMon.maxHp * 0.55);
+      }
+    } else {
+      const eIdx = next.eSlots[actor.slot];
+      if (eIdx < 0) {
+        continue;
+      }
+      const eMon = next.enemyParty[eIdx];
+      if (!eMon || eMon.hp <= 0) {
+        continue;
+      }
+      const allyIdx = next.eSlots[actor.slot === 0 ? 1 : 0];
+      const ally = allyIdx >= 0 ? next.enemyParty[allyIdx] : null;
+      const pOpps = next.pSlots.map(i => (i >= 0 ? next.playerParty[i] : null)).filter((m): m is SimMon => Boolean(m));
+      const primary = next.pSlots[actor.targetSlot] >= 0 ? next.playerParty[next.pSlots[actor.targetSlot]] : null;
+      applyDoubleMove(eMon, actor.move, primary, pOpps, ally, next.weather, next.terrain);
+    }
+  }
+
+  // 3. End-of-turn residuals (Leftovers, Leech Seed, Burn, Toxic)
+  for (const s of next.pSlots) {
+    if (s >= 0 && next.playerParty[s].hp > 0 && next.playerParty[s].leftoversStacks > 0) {
+      const m = next.playerParty[s];
+      m.hp = Math.min(m.maxHp, m.hp + (m.maxHp / 16) * m.leftoversStacks);
+    }
+  }
+  for (const s of next.eSlots) {
+    if (s >= 0 && next.enemyParty[s].hp > 0) {
+      const e = next.enemyParty[s];
+      if (e.leftoversStacks > 0) {
+        e.hp = Math.min(e.maxHp, e.hp + (e.maxHp / 16) * e.leftoversStacks);
+      }
+      if (e.seeded) {
+        const drain = e.maxHp / 8;
+        e.hp = Math.max(0, e.hp - drain);
+        const healerIdx = next.pSlots.find(idx => idx >= 0 && next.playerParty[idx].hp > 0);
+        if (healerIdx !== undefined) {
+          const h = next.playerParty[healerIdx];
+          h.hp = Math.min(h.maxHp, h.hp + drain);
+        }
+      }
+      if (e.status === StatusEffect.BURN || e.status === StatusEffect.POISON || e.status === StatusEffect.TOXIC) {
+        e.hp = Math.max(0, e.hp - e.maxHp / 12);
+      }
+    }
+  }
+
+  // 4. Auto-replace fainted active mons from bench
+  for (let s = 0; s < 2; s++) {
+    if (next.pSlots[s] >= 0 && next.playerParty[next.pSlots[s]].hp <= 0) {
+      next.pSlots[s] = pickBestDoubleAutoReplacement(next, true);
+    }
+    if (next.eSlots[s] >= 0 && next.enemyParty[next.eSlots[s]].hp <= 0) {
+      next.eSlots[s] = pickBestDoubleAutoReplacement(next, false);
+    }
+  }
+
+  return next;
+}
+
+function evaluateDoubleState(state: DoubleSimState): number {
+  let pHpSum = 0;
+  let pAlive = 0;
+  for (const m of state.playerParty) {
+    if (m.hp > 0) {
+      pAlive++;
+      pHpSum += m.hp / m.maxHp;
+    }
+  }
+  let eHpSum = 0;
+  let eAlive = 0;
+  for (const m of state.enemyParty) {
+    if (m.hp > 0) {
+      eAlive++;
+      eHpSum += m.hp / m.maxHp;
+    }
+  }
+
+  if (eAlive === 0) {
+    return 10000 + pHpSum * 450 + pAlive * 240 - state.turns * 40 - state.ppSpent * 5;
+  }
+  if (pAlive === 0) {
+    return -10000 - eHpSum * 300 - eAlive * 300;
+  }
+
+  let bossDotBonus = 0;
+  for (const s of state.eSlots) {
+    if (s >= 0 && state.enemyParty[s].hp > 0 && state.enemyParty[s].bossSegments > 1) {
+      const e = state.enemyParty[s];
+      bossDotBonus +=
+        (e.seeded ? 420 : 0) + (e.status === StatusEffect.BURN ? 200 : 0) + (e.status === StatusEffect.SLEEP ? 180 : 0);
+    }
+  }
+
+  return (
+    pHpSum * 420 + pAlive * 260 - eHpSum * 620 - eAlive * 540 + bossDotBonus - state.turns * 40 - state.ppSpent * 4
+  );
+}
+
+function getDoubleEnemyResponses(
+  state: DoubleSimState,
+): [{ moveIdx: number; targetSlot: 0 | 1 } | null, { moveIdx: number; targetSlot: 0 | 1 } | null][] {
+  const pickTopForEnemy = (eSlot: 0 | 1, maxK: number): Array<{ moveIdx: number; targetSlot: 0 | 1 }> => {
+    const eIdx = state.eSlots[eSlot];
+    if (eIdx < 0 || state.enemyParty[eIdx].hp <= 0) {
+      return [];
+    }
+    const eMon = state.enemyParty[eIdx];
+    const opts: Array<{ moveIdx: number; targetSlot: 0 | 1; score: number }> = [];
+    for (let mi = 0; mi < eMon.moves.length; mi++) {
+      const mv = eMon.moves[mi];
+      if (mv.pp <= 0) {
+        continue;
+      }
+      if (HEAL_MOVES.has(mv.lowerName) && eMon.hp / eMon.maxHp < 0.55) {
+        opts.push({ moveIdx: mi, targetSlot: 0, score: 110 });
+        continue;
+      }
+      if (mv.power <= 0) {
+        continue;
+      }
+      for (const ts of [0, 1] as const) {
+        const pIdx = state.pSlots[ts];
+        if (pIdx < 0 || state.playerParty[pIdx].hp <= 0) {
+          continue;
+        }
+        const pMon = state.playerParty[pIdx];
+        const dmg = calcDamage(eMon, mv, pMon, state.weather, state.terrain, false);
+        opts.push({ moveIdx: mi, targetSlot: ts, score: dmg / Math.max(1, pMon.hp) });
+      }
+    }
+    opts.sort((a, b) => b.score - a.score);
+    return opts.slice(0, maxK).map(o => ({ moveIdx: o.moveIdx, targetSlot: o.targetSlot }));
+  };
+
+  const e1Alive = state.eSlots[1] >= 0 && state.enemyParty[state.eSlots[1]].hp > 0;
+  // In 2v1 Wave 200 Eternamax, check top 3 Eternamax actions (e.g. Dynamax Cannon on Slot 0, Cross Poison on Slot 1, Recover)
+  // In 2v2, check top 2 for E0 × top 1 for E1 to keep branching fast!
+  const e0Opts = pickTopForEnemy(0, e1Alive ? 2 : 3);
+  const e1Opts = e1Alive ? pickTopForEnemy(1, 1) : [];
+
+  const pairs: [{ moveIdx: number; targetSlot: 0 | 1 } | null, { moveIdx: number; targetSlot: 0 | 1 } | null][] = [];
+  if (e0Opts.length === 0 && e1Opts.length === 0) {
+    pairs.push([null, null]);
+  } else if (e0Opts.length > 0 && e1Opts.length === 0) {
+    for (const a of e0Opts) {
+      pairs.push([a, null]);
+    }
+  } else if (e0Opts.length === 0 && e1Opts.length > 0) {
+    for (const b of e1Opts) {
+      pairs.push([null, b]);
+    }
+  } else {
+    for (const a of e0Opts) {
+      for (const b of e1Opts) {
+        pairs.push([a, b]);
+      }
+    }
+  }
+  return pairs;
+}
+
+/**
+ * Joint Alpha-Beta Pruning Search for Double Battles (2v2 and Wave 200 2v1 Eternamax Eternatus).
+ * Solves Slot 0 + Slot 1 actions simultaneously up to 3 full turns ahead (6 plies),
+ * accurately simulating spread moves, ally friendly fire, Boss shields, Boss DoT, and Recharge turns!
+ */
+export function runDoubleAlphaBetaSearch(
+  scene: BattleScene,
+  fieldIndex: number,
+  maxDepth = 3,
+  timeBudgetMs = 25,
+  maxNodes = 3500,
+  bannedActions?: ReadonlySet<number>,
+): AlphaBetaResult | null {
+  const battle = scene.currentBattle;
+  if (!battle?.double) {
+    return null;
+  }
+  const pField = scene.getPlayerField?.() ?? [];
+  const eField = scene.getEnemyField?.() ?? [];
+  const pPartyRaw = scene.getPlayerParty?.() ?? [];
+  const ePartyRaw = (battle.enemyParty ?? eField).filter(Boolean) as Pokemon[];
+
+  const turnKey = `${battle.waveIndex ?? 0}:${battle.turn ?? 0}`;
+
+  // If Slot 0 already solved the optimal Joint Plan for this exact turn, Slot 1 executes its coordinated partner move!
+  if (
+    fieldIndex === 1
+    && cachedDoublePartnerPlan
+    && cachedDoublePartnerPlan.turnKey === turnKey
+    && cachedDoublePartnerPlan.slot1Action >= 0
+    && !(bannedActions && bannedActions.has(cachedDoublePartnerPlan.slot1Action))
+  ) {
+    const plan = cachedDoublePartnerPlan;
+    cachedDoublePartnerPlan = null;
+    return {
+      bestAction: plan.slot1Action,
+      bestScore: plan.score,
+      depthReached: plan.depthReached,
+      nodesSearched: 1,
+      prunes: plan.prunes,
+      candidates: [{ action: plan.slot1Action, score: plan.score, label: plan.slot1Label }],
+    };
+  }
+
+  const p0 = pField[0];
+  const p1 = pField[1];
+  const e0 = eField[0];
+  const e1 = eField[1];
+
+  const pSlots: [number, number] = [
+    p0 && !p0.isFainted() ? Math.max(0, pPartyRaw.indexOf(p0)) : -1,
+    p1 && !p1.isFainted() ? pPartyRaw.indexOf(p1) : -1,
+  ];
+  const eSlots: [number, number] = [
+    e0 && !e0.isFainted() ? Math.max(0, ePartyRaw.indexOf(e0)) : -1,
+    e1 && !e1.isFainted() ? ePartyRaw.indexOf(e1) : -1,
+  ];
+
+  if (pSlots[0] < 0 && pSlots[1] < 0) {
+    return null;
+  }
+  if (eSlots[0] < 0 && eSlots[1] < 0) {
+    return null;
+  }
+
+  const weather: WeatherType = (scene.arena as any)?.weather?.weatherType ?? WeatherType.NONE;
+  const terrain: TerrainType = (scene.arena as any)?.terrain?.terrainType ?? TerrainType.NONE;
+
+  const rootState: DoubleSimState = {
+    playerParty: pPartyRaw
+      .slice(0, 6)
+      .map((m, idx) => snapshotMon(scene, m, idx, idx === pSlots[0] || idx === pSlots[1])),
+    enemyParty: ePartyRaw.slice(0, 6).map((m, idx) => snapshotMon(scene, m, idx, false)),
+    pSlots,
+    eSlots,
+    weather,
+    terrain,
+    turns: 0,
+    ppSpent: 0,
+  };
+
+  const p0Acts = pSlots[0] >= 0 ? getDoubleSlotActions(rootState, 0, true, 4) : [{ action: -1, label: "-", hint: 0 }];
+  const p1Acts = pSlots[1] >= 0 ? getDoubleSlotActions(rootState, 1, true, 4) : [{ action: -1, label: "-", hint: 0 }];
+
+  const jointPairs: Array<{ a0: DoubleSlotAction; a1: DoubleSlotAction; hint: number }> = [];
+  for (const a0 of p0Acts) {
+    for (const a1 of p1Acts) {
+      // Never let both slots switch to the exact same bench Pokemon
+      if (a0.action >= ACTION_RANGES.SWITCH_START && a0.action === a1.action) {
+        continue;
+      }
+      jointPairs.push({ a0, a1, hint: a0.hint + a1.hint });
+    }
+  }
+  if (jointPairs.length === 0) {
+    return null;
+  }
+  jointPairs.sort((x, y) => y.hint - x.hint);
+  const topPairs = jointPairs.slice(0, 14);
+
+  const deadline = Date.now() + timeBudgetMs;
+  let nodesSearched = 0;
+  let prunes = 0;
+  let timedOut = false;
+
+  const searchDoubleMax = (state: DoubleSimState, depth: number, alpha: number, beta: number): number => {
+    nodesSearched++;
+    if (nodesSearched >= maxNodes || (nodesSearched % 64 === 0 && Date.now() >= deadline)) {
+      timedOut = true;
+      return evaluateDoubleState(state);
+    }
+    const pAlive = state.playerParty.some(m => m.hp > 0);
+    const eAlive = state.enemyParty.some(m => m.hp > 0);
+    if (depth <= 0 || !pAlive || !eAlive) {
+      return evaluateDoubleState(state);
+    }
+
+    const s0Acts =
+      state.pSlots[0] >= 0 ? getDoubleSlotActions(state, 0, false, 3) : [{ action: -1, label: "-", hint: 0 }];
+    const s1Acts =
+      state.pSlots[1] >= 0 ? getDoubleSlotActions(state, 1, false, 3) : [{ action: -1, label: "-", hint: 0 }];
+    const eResps = getDoubleEnemyResponses(state);
+
+    let best = Number.NEGATIVE_INFINITY;
+    for (const a0 of s0Acts) {
+      for (const a1 of s1Acts) {
+        let worst = Number.POSITIVE_INFINITY;
+        for (const [e0c, e1c] of eResps) {
+          const next = simulateDoubleTurn(state, a0.action, a1.action, e0c, e1c);
+          const val = searchDoubleMax(next, depth - 1, alpha, Math.min(beta, worst));
+          if (val < worst) {
+            worst = val;
+          }
+          if (worst <= alpha) {
+            prunes++;
+            break;
+          }
+          if (timedOut) {
+            break;
+          }
+        }
+        if (worst > best) {
+          best = worst;
+        }
+        if (best > alpha) {
+          alpha = best;
+        }
+        if (alpha >= beta) {
+          prunes++;
+          return best;
+        }
+        if (timedOut) {
+          return best;
+        }
+      }
+    }
+    return best;
+  };
+
+  let bestPairs = topPairs.map(p => ({ ...p, score: p.hint }));
+  let bestDepthReached = 1;
+  const rootEResps = getDoubleEnemyResponses(rootState);
+
+  for (let depth = 1; depth <= maxDepth; depth++) {
+    let alpha = Number.NEGATIVE_INFINITY;
+    const iterPairs: Array<{ a0: DoubleSlotAction; a1: DoubleSlotAction; hint: number; score: number }> = [];
+
+    for (const pair of bestPairs) {
+      let worst = Number.POSITIVE_INFINITY;
+      for (const [e0c, e1c] of rootEResps) {
+        const next = simulateDoubleTurn(rootState, pair.a0.action, pair.a1.action, e0c, e1c);
+        const val = searchDoubleMax(next, depth - 1, alpha, worst);
+        if (val < worst) {
+          worst = val;
+        }
+        if (worst <= alpha) {
+          prunes++;
+          break;
+        }
+        if (timedOut) {
+          break;
+        }
+      }
+      if (timedOut) {
+        break;
+      }
+      iterPairs.push({ ...pair, score: worst });
+      if (worst > alpha) {
+        alpha = worst;
+      }
+    }
+
+    if (!timedOut && iterPairs.length === bestPairs.length) {
+      iterPairs.sort((a, b) => b.score - a.score);
+      bestPairs = iterPairs;
+      bestDepthReached = depth;
+    } else {
+      break;
+    }
+  }
+
+  const winningPair = bestPairs[0];
+  if (fieldIndex === 0 && winningPair.a1.action >= 0) {
+    cachedDoublePartnerPlan = {
+      turnKey,
+      slot1Action: winningPair.a1.action,
+      slot1Label: winningPair.a1.label,
+      score: winningPair.score,
+      depthReached: bestDepthReached,
+      prunes,
+    };
+  }
+
+  // Deduplicate top candidates for the requested fieldIndex
+  const seen = new Set<number>();
+  const slotCandidates: AlphaBetaCandidate[] = [];
+  for (const p of bestPairs) {
+    const actObj = fieldIndex === 1 ? p.a1 : p.a0;
+    if (actObj.action < 0 || seen.has(actObj.action)) {
+      continue;
+    }
+    seen.add(actObj.action);
+    slotCandidates.push({ action: actObj.action, score: p.score, label: actObj.label });
+  }
+  if (slotCandidates.length === 0) {
+    return null;
+  }
+
+  return {
+    bestAction: slotCandidates[0].action,
+    bestScore: slotCandidates[0].score,
+    depthReached: bestDepthReached,
+    nodesSearched,
+    prunes,
+    candidates: slotCandidates,
   };
 }

@@ -9,7 +9,7 @@ import { PokemonType } from "#enums/pokemon-type";
 import { Stat } from "#enums/stat";
 import { StatusEffect } from "#enums/status-effect";
 import type { EnemyPokemon, PlayerPokemon, Pokemon } from "#field/pokemon";
-import { runAlphaBetaSearch } from "./alphabeta-search";
+import { runAlphaBetaSearch, runDoubleAlphaBetaSearch } from "./alphabeta-search";
 import { ACTION_RANGES, type RlInferenceResponse } from "./protocol";
 import { computePartyMemberKeepValue } from "./smart-shop";
 
@@ -385,8 +385,16 @@ function estimateMoveDamage(
   const atkTypes = attacker.getTypes?.() ?? [];
   const stab = atkTypes.includes(move.type);
 
+  // HP-scaled moves (Dragon Energy, Eruption, Water Spout) scale linearly with attacker's remaining HP%
+  const lowerMv = String(move.name ?? "").toLowerCase();
+  let effPower = move.power ?? 0;
+  if (lowerMv === "dragon energy" || lowerMv === "eruption" || lowerMv === "water spout") {
+    const atkMaxHp = Math.max(1, attacker.getMaxHp?.() ?? attacker.stats?.[Stat.HP] ?? 1);
+    effPower = Math.max(1, Math.floor(effPower * (Math.max(0, attacker.hp) / atkMaxHp)));
+  }
+
   // Conservative roll (0.90x average-low roll so OHKO calls are reliable, not 50/50 coinflips!)
-  const baseDmg = (((2 * level) / 5 + 2) * (move.power ?? 0) * (atk / def)) / 50 + 2;
+  const baseDmg = (((2 * level) / 5 + 2) * effPower * (atk / def)) / 50 + 2;
   const dmgRaw = baseDmg * (stab ? 1.5 : 1.0) * eff * 0.9;
 
   const curHp = Math.max(1, defender.hp);
@@ -791,6 +799,50 @@ export function planOptimalAction(
           const sumExp = exps.reduce((a, b) => a + b, 0) || 1;
           const retryTag = bannedActions && bannedActions.size > 0 ? ` ↻${bannedActions.size}` : "";
           const statsTag = ` (d${ab.depthReached}·${ab.prunes}✂${retryTag})`;
+          return {
+            action: top3[0].action,
+            value: Math.round(top3[0].score) / 100,
+            top_actions: top3.map((c, idx) => ({
+              action: c.action,
+              prob: Math.round((exps[idx] / sumExp) * 1000) / 1000,
+              label: idx === 0 ? `${c.label}${statsTag}` : c.label,
+            })),
+          };
+        }
+      }
+
+      // Stockfish-style Joint Multi-Turn Alpha-Beta Search for ALL Double Battles (2v2 AND Wave 200 Eternamax 2v1!)
+      if (battle?.double && aliveEnemies.length > 0) {
+        // Still allow catching a lone high-value wild/Boss mon with Master Ball before combat search
+        if (battle.battleType === BattleType.WILD && fieldIndex === 0 && aliveEnemies.length === 1) {
+          const target = aliveEnemies[0];
+          const isBoss = Boolean((target as any).isBoss?.());
+          const isCatchable = (target as any).isCatchable?.() !== false;
+          const counts = scene.pokeballCounts ?? {};
+          const wave = battle.waveIndex ?? 1;
+          if (isCatchable && (counts[PokeballType.MASTER_BALL] ?? 0) > 0 && isBoss && wave >= 100) {
+            const targetBase = target === enemy1 ? ACTION_RANGES.BALL_T1_START : ACTION_RANGES.BALL_T0_START;
+            return {
+              action: targetBase + 4,
+              value: 99.9,
+              top_actions: [{ action: targetBase + 4, prob: 1, label: "Ném Master Ball [BOSS]" }],
+            };
+          }
+        }
+
+        const dab = runDoubleAlphaBetaSearch(scene, fieldIndex, 3, 25, 3500, bannedActions);
+        if (dab && dab.candidates.length > 0) {
+          const filtered =
+            bannedActions && bannedActions.size > 0
+              ? dab.candidates.filter(c => !bannedActions.has(c.action))
+              : dab.candidates;
+          const pool = filtered.length > 0 ? filtered : dab.candidates;
+          const top3 = pool.slice(0, 3);
+          const maxS = top3[0].score;
+          const exps = top3.map(c => Math.exp(Math.max(-20, (c.score - maxS) / 150)));
+          const sumExp = exps.reduce((a, b) => a + b, 0) || 1;
+          const retryTag = bannedActions && bannedActions.size > 0 ? ` ↻${bannedActions.size}` : "";
+          const statsTag = ` (2v·d${dab.depthReached}·${dab.prunes}✂${retryTag})`;
           return {
             action: top3[0].action,
             value: Math.round(top3[0].score) / 100,
