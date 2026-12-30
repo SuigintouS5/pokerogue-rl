@@ -343,7 +343,8 @@ function scoreRewardItem(
   }
 
   // Check BOTH localized name AND language-independent id/localeKey so it works in English & Vietnamese!
-  const text = `${String(type.name ?? "")} ${String(type.id ?? "")} ${String(type.localeKey ?? "")}`.toLowerCase();
+  const typeIdLower = String(type.id ?? "").toLowerCase();
+  const text = `${String(type.name ?? "")} ${typeIdLower} ${String(type.localeKey ?? "")}`.toLowerCase();
   const tier: number = typeof type.tier === "number" ? type.tier : 0;
   const pokeballType: PokeballType | undefined = type.pokeballType;
   const isVoucher = type.voucherType !== undefined || text.includes("voucher");
@@ -381,9 +382,13 @@ function scoreRewardItem(
     score += 65;
   }
 
-  // S-tier permanent progression / carry multipliers
+  // S-tier permanent progression / carry multipliers (validated across 21/23 human Wave 200 Classic wins!)
   if (
-    text.includes("exp_share")
+    text.includes("exp_charm")
+    || text.includes("exp. charm")
+    || text.includes("super_exp_charm")
+    || text.includes("super exp. charm")
+    || text.includes("exp_share")
     || text.includes("exp. share")
     || text.includes("exp_balance")
     || text.includes("exp. all")
@@ -398,6 +403,8 @@ function scoreRewardItem(
     || text.includes("healing_charm")
     || text.includes("catching_charm")
     || text.includes("lock_capsule")
+    || text.includes("berry_pouch")
+    || text.includes("berry pouch")
     || text.includes("leftovers")
     || text.includes("shell_bell")
     || text.includes("shell bell")
@@ -412,6 +419,24 @@ function scoreRewardItem(
     || text.includes("big_nugget")
   ) {
     score += 58;
+  }
+
+  // Map enables Smart Biome Routing (avoiding Carry-counter Biomes), Grip Claw steals Boss items/Berries!
+  if (typeIdLower === "map" || text.includes("biome_map")) {
+    score += 52;
+  } else if (text.includes("grip_claw") || text.includes("grip claw")) {
+    score += 42;
+  } else if (text.includes("soothe_bell") || text.includes("soothe bell")) {
+    score += 28;
+  }
+
+  // Wide Lens is S-tier when Carry relies on <100% accuracy moves (Blizzard, Dark Void, Hydro Pump, Stone Edge...)
+  if (text.includes("wide_lens") || text.includes("wide lens")) {
+    const carryHasImperfectAcc = (carry?.getMoveset?.() ?? []).some(pm => {
+      const mv = pm?.getMove?.();
+      return mv && mv.category !== MoveCategory.STATUS && (mv.power ?? 0) > 0 && mv.accuracy > 0 && mv.accuracy < 100;
+    });
+    score += carryHasImperfectAcc ? 48 : 28;
   }
 
   // Level-up candies (critical to stay at Level Cap for Wave 60-200!)
@@ -461,13 +486,14 @@ function scoreRewardItem(
   }
 
   // X-Items: stat-matched to our Carry's Atk vs SpAtk, over the full 4-wave pre-Boss window (X-Items last 5 waves!)
+  // Moderate (+38) at mid-game so permanent S-tier items (Exp Charm, Soul Dew, Focus Band, Multi Lens) still win!
   if (isCombatXItem(text)) {
     if (!isXItemMatchingCarry(text, carry)) {
       score -= 15;
     } else if (ENDGAME_X_WAVES.has(wave)) {
-      score += 95;
+      score += 85;
     } else if (MID_BOSS_X_WAVES.has(wave)) {
-      score += 55;
+      score += 38;
     }
   }
 

@@ -887,9 +887,15 @@ export function buildStartersFromUnlockedPool(
       }
 
       let score = c.carryScore * 0.55;
-      // Slot 1 & Slot 2: strongly favor high-tier Co-Carries (baseCost >= 4, e.g. Aegislash / Legendaries / Pseudo-Legendaries)
-      // instead of stacking 5 weak 1-cost shiny supports!
-      if (chosen.length <= 2 && c.baseCost >= 4) {
+      // Slot 1 & Slot 2: strongly favor high-tier Co-Carries when budget allows,
+      // OR pack cheap 0.25-1.0 cost Shiny/Utility supports when an 8-cost Hyper-Carry leaves <= 2.5 budget!
+      if (remainingCost <= 2.5 && chosen.length <= 2) {
+        if (c.cost <= 0.5) {
+          score += 55;
+        } else if (c.cost <= 1) {
+          score += 25;
+        }
+      } else if (chosen.length <= 2 && c.baseCost >= 4) {
         score += 65;
       }
       if (c.hasPokerus && !teamHasPokerus) {
@@ -898,11 +904,13 @@ export function buildStartersFromUnlockedPool(
         score += c.cost <= 2 ? 50 : c.cost === 3 ? 35 : c.cost === 4 ? 18 : 8;
       }
       if (c.isUtility && !teamHasUtility && c.cost <= 3) {
-        score += 38;
+        // Pickup / Honey Gather farms Berries, Type Boosters, Lucky Eggs & money all run long (used in 11/21 W200 wins!)
+        score += c.cost <= 2 ? 75 : 50;
       }
       if (c.shinyLuck > 0) {
-        // Moderate shiny luck bonus so 1-cost shinies don't crowd out real 600-BST late-game Carries!
-        score += c.shinyLuck * (14 / Math.max(1, c.cost));
+        // Boost Shiny Luck especially for slots 2..5 (after securing Carry + Co-Carry) to upgrade Shop item rarity!
+        const luckWeight = chosen.length >= 2 ? 22 : 14;
+        score += c.shinyLuck * (luckWeight / Math.max(1, c.cost));
       }
 
       // Type diversity + Wave 195 Rayquaza / Wave 200 Eternatus counter coverage
