@@ -45,21 +45,71 @@ const DAMAGING_BOSS_DOT_MOVES = new Set(["sappy seed", "salt cure"]);
 let lastDoubleField0SwitchKey = "";
 let lastDoubleField0SwitchPartyIdx = -1;
 
-const SETUP_MOVES = new Set([
+const PHYSICAL_SETUP_MOVES = new Set([
   "swords dance",
   "dragon dance",
-  "quiver dance",
-  "nasty plot",
-  "calm mind",
-  "shell smash",
   "bulk up",
   "coil",
   "shift gear",
-  "tail glow",
   "victory dance",
-  "torch song",
   "belly drum",
+  "hone claws",
+  "howl",
 ]);
+
+const SPECIAL_SETUP_MOVES = new Set(["nasty plot", "calm mind", "quiver dance", "tail glow", "geomancy", "torch song"]);
+
+const MIXED_SETUP_MOVES = new Set(["shell smash", "work up", "growth", "no retreat", "clangorous soul", "fillet away"]);
+
+const SETUP_MOVES = new Set([...PHYSICAL_SETUP_MOVES, ...SPECIAL_SETUP_MOVES, ...MIXED_SETUP_MOVES]);
+
+/**
+ * Returns true only if a setup move matches the Pokemon's attacking stat AND its damaging moveset
+ * (prevents Special Latias from learning/using Dragon Dance or Swords Dance, and Physical Aegislash from using Calm Mind!).
+ */
+function isSetupMoveMatchingMon(mon: PlayerPokemon, lowerName: string, movesToCheck?: any[]): boolean {
+  if (MIXED_SETUP_MOVES.has(lowerName)) {
+    return true;
+  }
+  const atk = mon.stats?.[Stat.ATK] ?? 10;
+  const spatk = mon.stats?.[Stat.SPATK] ?? 10;
+  const moves = movesToCheck ?? (mon.getMoveset?.() ?? []).map(pm => pm?.getMove?.());
+
+  let physCount = 0;
+  let specCount = 0;
+  for (const mv of moves) {
+    if (!mv || mv.category === MoveCategory.STATUS || (mv.power ?? 0) <= 0) {
+      continue;
+    }
+    if (mv.category === MoveCategory.PHYSICAL) {
+      physCount++;
+    } else if (mv.category === MoveCategory.SPECIAL) {
+      specCount++;
+    }
+  }
+
+  if (PHYSICAL_SETUP_MOVES.has(lowerName)) {
+    // Reject Physical setup on a Special attacker or a mon with no Physical damaging moves
+    if (spatk > atk * 1.15 && physCount <= specCount) {
+      return false;
+    }
+    if (specCount >= 1 && physCount === 0) {
+      return false;
+    }
+    return true;
+  }
+  if (SPECIAL_SETUP_MOVES.has(lowerName)) {
+    // Reject Special setup on a Physical attacker or a mon with no Special damaging moves
+    if (atk > spatk * 1.15 && specCount <= physCount) {
+      return false;
+    }
+    if (physCount >= 1 && specCount === 0) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
 
 const SLEEP_MOVES = new Set(["spore", "sleep powder", "hypnosis", "yawn", "dark void", "sing"]);
 
@@ -549,7 +599,10 @@ export function scoreMoveForLearnset(mon: PlayerPokemon, move: any, existingMove
       em => em && em !== move && HEAL_MOVES.has(String(em.name ?? "").toLowerCase()),
     );
     if (SETUP_MOVES.has(name)) {
-      return alreadyHasSetup ? 40 : 128;
+      if (!isSetupMoveMatchingMon(mon, name, existingMoves)) {
+        return 10; // Never teach Swords Dance / Dragon Dance to a Special attacker, or Calm Mind to a Physical attacker!
+      }
+      return alreadyHasSetup ? 40 : 134;
     }
     if (BOSS_DOT_MOVES.has(name)) {
       return 122;
@@ -818,6 +871,7 @@ export function planOptimalAction(
               statusScore = isBoss ? 82 : 25;
             } else if (
               SETUP_MOVES.has(lowerName)
+              && isSetupMoveMatchingMon(actingMon, lowerName)
               && myHpRatio > 0.7
               && totalThreatCurHp < 0.35
               && Math.max(atkStage, spatkStage) < 2

@@ -11,8 +11,11 @@ import { SHOP_OPTIONS_ROW_LIMIT } from "#ui/modifier-select-ui-handler";
 import { executeAction } from "./action-executor";
 import { ACTION_RANGES } from "./protocol";
 
-const MID_BOSS_X_WAVES = new Set([114, 144, 164]);
-const ENDGAME_X_WAVES = new Set([181, 183, 185, 187, 189, 194, 199]);
+// X-Items last 5 waves in PokéRogue -> widen pickup window to 4 waves before every Major Boss!
+const MID_BOSS_X_WAVES = new Set([111, 112, 113, 114, 141, 142, 143, 144, 161, 162, 163, 164]);
+const ENDGAME_X_WAVES = new Set([
+  178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 191, 192, 193, 194, 196, 197, 198, 199,
+]);
 const PRE_BOSS_X_WAVES = new Set([...MID_BOSS_X_WAVES, ...ENDGAME_X_WAVES]);
 const BOSS_COUNTER_TYPES = new Set<PokemonType>([
   PokemonType.FAIRY,
@@ -300,6 +303,27 @@ function isCombatXItem(text: string): boolean {
   );
 }
 
+/**
+ * Returns true if the X-Item matches our Carry's offensive stat (never buy/pick X Attack for Special Latias,
+ * or X Sp. Atk for a Physical Carry!). Speed / Defense / Sp. Def match everyone.
+ */
+function isXItemMatchingCarry(text: string, carry: PlayerPokemon | undefined): boolean {
+  if (!carry) {
+    return true;
+  }
+  const atk = carry.stats?.[Stat.ATK] ?? 10;
+  const spatk = carry.stats?.[Stat.SPATK] ?? 10;
+  const isXAtk = (text.includes("x_attack") || text.includes("x attack")) && !text.includes("sp");
+  const isXSpAtk = text.includes("x_sp_atk") || text.includes("x sp. atk");
+  if (isXAtk && spatk > atk * 1.15) {
+    return false;
+  }
+  if (isXSpAtk && atk > spatk * 1.15) {
+    return false;
+  }
+  return true;
+}
+
 function scoreRewardItem(
   opt: ModifierTypeOption,
   faintedCount: number,
@@ -311,6 +335,7 @@ function scoreRewardItem(
   partyCount: number,
   wave: number,
   lowPpNeeded: boolean,
+  carry?: PlayerPokemon,
 ): number {
   const type = opt?.type as any;
   if (!type) {
@@ -435,13 +460,14 @@ function scoreRewardItem(
     score += lowPpNeeded ? 55 : 3;
   }
 
-  // X-Items: moderate boost (+45) at mid-game bosses (never beats permanent S-tier items/Rare Candy),
-  // strong boost (+85) on the final Elite Four -> Mega Rayquaza 195 -> Eternatus 200 stretch!
+  // X-Items: stat-matched to our Carry's Atk vs SpAtk, over the full 4-wave pre-Boss window (X-Items last 5 waves!)
   if (isCombatXItem(text)) {
-    if (ENDGAME_X_WAVES.has(wave)) {
-      score += 85;
+    if (!isXItemMatchingCarry(text, carry)) {
+      score -= 15;
+    } else if (ENDGAME_X_WAVES.has(wave)) {
+      score += 95;
     } else if (MID_BOSS_X_WAVES.has(wave)) {
-      score += 45;
+      score += 55;
     }
   }
 
@@ -658,7 +684,12 @@ export function pickSmartShopAction(
       for (let i = 0; i < shopOpts.length; i++) {
         const opt = shopOpts[i];
         const text = `${String(opt?.type?.name ?? "")} ${String((opt?.type as any)?.id ?? "")}`.toLowerCase();
-        if (opt?.type && money >= (opt.cost ?? Number.POSITIVE_INFINITY) * 1.2 && isCombatXItem(text)) {
+        if (
+          opt?.type
+          && money >= (opt.cost ?? Number.POSITIVE_INFINITY) * 1.2
+          && isCombatXItem(text)
+          && isXItemMatchingCarry(text, slot0 ?? lead)
+        ) {
           return {
             action: ACTION_RANGES.SHOP_START + Math.min(5, i),
             shopIndex: i,
@@ -695,6 +726,7 @@ export function pickSmartShopAction(
       party.length,
       wave,
       lowPpNeeded,
+      slot0 ?? lead,
     );
     if (score > bestScore) {
       bestScore = score;

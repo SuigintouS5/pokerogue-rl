@@ -1010,6 +1010,20 @@ function isTerminal(state: SimState): { done: boolean; playerWon: boolean } {
  * Static state evaluation:
  * Maximizes winning, remaining player HP%, alive teammates, speed (fewest turns), and PP conservation.
  */
+const PHYSICAL_SETUP_MOVES = new Set([
+  "swords dance",
+  "dragon dance",
+  "bulk up",
+  "coil",
+  "shift gear",
+  "victory dance",
+  "belly drum",
+  "hone claws",
+  "howl",
+]);
+
+const SPECIAL_SETUP_MOVES = new Set(["nasty plot", "calm mind", "quiver dance", "tail glow", "geomancy"]);
+
 const USEFUL_STATUS_MOVES = new Set([
   "recover",
   "roost",
@@ -1156,6 +1170,22 @@ function getOrderedPlayerActions(
       }
       hint = pMon.hp / pMon.maxHp < 0.5 ? 90 : -30;
     } else if (USEFUL_STATUS_MOVES.has(mv.lowerName)) {
+      // Never use a Physical setup move if we have no usable Physical damaging moves (or vice versa for Special setup!)
+      if (PHYSICAL_SETUP_MOVES.has(mv.lowerName)) {
+        const hasPhysMove = pMon.moves.some(
+          m => m.usable && m.pp > 0 && m.category === MoveCategory.PHYSICAL && m.power > 0,
+        );
+        if (!hasPhysMove || pMon.stats[Stat.SPATK] > pMon.stats[Stat.ATK] * 1.2) {
+          continue;
+        }
+      } else if (SPECIAL_SETUP_MOVES.has(mv.lowerName)) {
+        const hasSpecMove = pMon.moves.some(
+          m => m.usable && m.pp > 0 && m.category === MoveCategory.SPECIAL && m.power > 0,
+        );
+        if (!hasSpecMove || pMon.stats[Stat.ATK] > pMon.stats[Stat.SPATK] * 1.2) {
+          continue;
+        }
+      }
       // Only consider setup/DoT/sleep when enemy is not already almost dead
       if (eMon.hp / eMon.maxHp < 0.35 && hasDamagingOption) {
         continue;
