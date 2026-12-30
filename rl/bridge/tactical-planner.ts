@@ -41,6 +41,7 @@ const HEAL_MOVES = new Set([
 // True Boss-killer DoTs that work on Wave 200 Eternatus & Steel bosses (Toxic is excluded: Steel/Poison/Eternatus are immune!)
 const BOSS_DOT_MOVES = new Set(["leech seed", "salt cure", "curse", "will-o-wisp"]);
 const DAMAGING_BOSS_DOT_MOVES = new Set(["sappy seed", "salt cure"]);
+const OHKO_MOVES = new Set(["fissure", "sheer cold", "guillotine", "horn drill"]);
 
 // Track Slot 0's chosen switch target on the current Double Battle turn so Slot 1 never switches to the same bench slot
 let lastDoubleField0SwitchKey = "";
@@ -909,6 +910,20 @@ export function planOptimalAction(
             continue;
           }
 
+          // Reject conditional-fail moves (Dream Eater on awake target, OHKO moves on Bosses!)
+          const isBossTarget = Boolean((target as any).isBoss?.());
+          if (
+            (lowerName === "dream eater" && target.status?.effect !== StatusEffect.SLEEP)
+            || (OHKO_MOVES.has(lowerName) && isBossTarget)
+          ) {
+            candidates.push({
+              action: baseOffset + i,
+              score: -200,
+              label: `${moveName}${tag} (fail)`,
+            });
+            continue;
+          }
+
           const est = estimateMoveDamage(actingMon, move, target);
           const isAllyHittingAoe = Boolean(battle?.double && ALLY_HITTING_AOE_MOVES.has(lowerName));
           const isEnemyAoe = Boolean(battle?.double && (ENEMY_ONLY_AOE_MOVES.has(lowerName) || isAllyHittingAoe));
@@ -943,14 +958,16 @@ export function planOptimalAction(
             // OHKO going second: take 1 hit, finish in 1 turn
             score = 155 - totalThreatCurHp * 45 + est.acc * 25 + ppRatio * 8;
           } else {
-            // Multi-turn KO: minimize turns AND expected HP loss, reward higher damage & accuracy
-            score =
+            // Multi-turn KO: minimize turns AND expected HP loss, reward higher damage & accuracy.
+            // Floor at -10 + damage so real attacks ALWAYS beat useless status moves (Wide Guard / Bulk Up = -35) on Multi-Bar Bosses!
+            const rawMultiScore =
               115
               - turnsToKo * 14
               - expectedHpLoss * 65
               + Math.min(effectiveRatioCurHp, 1.0) * 35
               + est.acc * 12
               + ppRatio * 3;
+            score = Math.max(-10 + Math.min(effectiveRatioCurHp, 1.0) * 25 + est.acc * 5, rawMultiScore);
           }
 
           // Double Battle: Spread-move secondary enemy damage bonus
@@ -1043,10 +1060,15 @@ export function planOptimalAction(
       const isMultiBarBoss = aliveEnemies.some(
         e => Boolean((e as any).isBoss?.()) && ((e as any).bossSegments ?? 1) >= 2,
       );
-      const switchMargin = isMultiBarBoss ? 65 : 40;
+      const hasPositiveDamageMove = candidates.some(c => c.action < ACTION_RANGES.SWITCH_START && c.score > -15);
+      const switchMargin = isMultiBarBoss ? 90 : 40;
       const turnKey = `${battle?.waveIndex ?? 0}:${battle?.turn ?? 0}`;
 
-      if (canSwitch && currentStayBest < 175) {
+      // In 2v1 Multi-Bar Boss battles (Wave 200 Eternamax), NEVER voluntarily switch if we have a real damaging move
+      // (switching bleeds free hits & creates Slot-1 ping-pong loops instead of breaking Boss shields!)
+      const allowDoubleSwitch = canSwitch && currentStayBest < 175 && !(isMultiBarBoss && hasPositiveDamageMove);
+
+      if (allowDoubleSwitch) {
         for (let i = battlerCount; i < party.length && i < 6; i++) {
           const bench = party[i];
           if (!bench || bench.isFainted() || bench.isOnField?.()) {
