@@ -491,7 +491,12 @@ export function scoreMoveForLearnset(mon: PlayerPokemon, move: any, existingMove
  * Returns exact optimal action + Top-3 scored candidates (formatted identically to `RlInferenceResponse`
  * so the Browser HUD Overlay renders it seamlessly!).
  */
-export function planOptimalAction(scene: BattleScene, phaseName: string, fieldIndex = 0): RlInferenceResponse {
+export function planOptimalAction(
+  scene: BattleScene,
+  phaseName: string,
+  fieldIndex = 0,
+  bannedActions?: ReadonlySet<number>,
+): RlInferenceResponse {
   const party = scene.getPlayerParty?.() ?? [];
   const playerField = scene.getPlayerField?.() ?? [];
   const enemyField = scene.getEnemyField?.() ?? [];
@@ -548,14 +553,20 @@ export function planOptimalAction(scene: BattleScene, phaseName: string, fieldIn
         const canSwitch = actingMon.canSwitch?.() ?? true;
         const ab = runAlphaBetaSearch(scene, canSwitch, 5, 35, 8000);
         if (ab && ab.candidates.length > 0) {
-          const top3 = ab.candidates.slice(0, 3);
+          const filtered =
+            bannedActions && bannedActions.size > 0
+              ? ab.candidates.filter(c => !bannedActions.has(c.action))
+              : ab.candidates;
+          const pool = filtered.length > 0 ? filtered : ab.candidates;
+          const top3 = pool.slice(0, 3);
           const maxS = top3[0].score;
           const exps = top3.map(c => Math.exp(Math.max(-20, (c.score - maxS) / 150)));
           const sumExp = exps.reduce((a, b) => a + b, 0) || 1;
-          const statsTag = ` (d${ab.depthReached}·${ab.prunes}✂)`;
+          const retryTag = bannedActions && bannedActions.size > 0 ? ` ↻${bannedActions.size}` : "";
+          const statsTag = ` (d${ab.depthReached}·${ab.prunes}✂${retryTag})`;
           return {
-            action: ab.bestAction,
-            value: Math.round(ab.bestScore) / 100,
+            action: top3[0].action,
+            value: Math.round(top3[0].score) / 100,
             top_actions: top3.map((c, idx) => ({
               action: c.action,
               prob: Math.round((exps[idx] / sumExp) * 1000) / 1000,
@@ -901,7 +912,10 @@ export function planOptimalAction(scene: BattleScene, phaseName: string, fieldIn
   }
 
   candidates.sort((a, b) => b.score - a.score);
-  const top3 = candidates.slice(0, 3);
+  const filteredCandidates =
+    bannedActions && bannedActions.size > 0 ? candidates.filter(c => !bannedActions.has(c.action)) : candidates;
+  const finalPool = filteredCandidates.length > 0 ? filteredCandidates : candidates;
+  const top3 = finalPool.slice(0, 3);
   // Softmax over top3 scores (scaled by temperature 25) for intuitive confidence % display on HUD
   const maxS = top3[0].score;
   const exps = top3.map(c => Math.exp((c.score - maxS) / 25));

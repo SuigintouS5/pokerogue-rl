@@ -48,6 +48,7 @@ interface SimMon {
   leftoversStacks: number;
   shellBellStacks: number;
   multiLensStacks: number;
+  wideLensStacks: number;
   reviverSeed: boolean;
   typeBoosts: Record<number, number>;
   moves: SimMove[];
@@ -241,12 +242,40 @@ function typeEff(atkType: PokemonType, defTypes: PokemonType[]): number {
   return mult;
 }
 
+function getEffectiveAccuracy(attacker: SimMon, move: SimMove, defender: SimMon, weather: WeatherType): number {
+  if (move.accuracy >= 1.0) {
+    return 1.0;
+  }
+  if (attacker.ability === "no guard" || defender.ability === "no guard") {
+    return 1.0;
+  }
+  if (weather === WeatherType.RAIN && (move.lowerName === "thunder" || move.lowerName === "hurricane")) {
+    return 1.0;
+  }
+  if (weather === WeatherType.SNOW && move.lowerName === "blizzard") {
+    return 1.0;
+  }
+  let acc = move.accuracy;
+  if (attacker.ability === "compound eyes") {
+    acc *= 1.3;
+  } else if (attacker.ability === "victory star") {
+    acc *= 1.1;
+  } else if (attacker.ability === "hustle" && move.category === MoveCategory.PHYSICAL) {
+    acc *= 0.8;
+  }
+  if (attacker.wideLensStacks > 0) {
+    acc += 0.05 * attacker.wideLensStacks;
+  }
+  return Math.max(0.1, Math.min(1.0, acc));
+}
+
 function calcDamage(
   attacker: SimMon,
   move: SimMove,
   defender: SimMon,
   weather: WeatherType = WeatherType.NONE,
   terrain: TerrainType = TerrainType.NONE,
+  includeAccuracy = false,
 ): number {
   if (move.category === MoveCategory.STATUS || move.power <= 0) {
     return 0;
@@ -284,7 +313,8 @@ function calcDamage(
   const base = (((2 * attacker.level) / 5 + 2) * power * (atk / def)) / 50 + 2;
   const typeBoostStacks = attacker.typeBoosts[move.type] ?? 0;
   const itemMult = typeBoostStacks > 0 ? 1 + 0.2 * typeBoostStacks : 1.0;
-  let dmg = base * stab * eff * wtMult * itemMult * 0.92 * move.accuracy;
+  const accMult = includeAccuracy ? getEffectiveAccuracy(attacker, move, defender, weather) : 1.0;
+  let dmg = base * stab * eff * wtMult * itemMult * 0.92 * accMult;
 
   // Boss HP Shield Bar capping (Wave 10, 195, 200 Eternatus); Multi Lens breaks through extra bars!
   if (defender.bossSegments > 1 && defender.bossSegmentIndex >= 1 && attacker.multiLensStacks === 0) {
@@ -372,10 +402,11 @@ function snapshotMon(scene: BattleScene, mon: Pokemon, partyIndex: number, check
   const bossSegments: number = (mon as any).isBoss?.() ? ((mon as any).bossSegments ?? 2) : 1;
   const bossSegmentIndex: number = (mon as any).isBoss?.() ? ((mon as any).bossSegmentIndex ?? 0) : 0;
 
-  // Read real held items from scene.modifiers (Leftovers, Shell Bell, Type Boosters, Multi Lens, Reviver Seed)
+  // Read real held items from scene.modifiers (Leftovers, Shell Bell, Type Boosters, Multi Lens, Wide Lens, Reviver Seed)
   let leftoversStacks = 0;
   let shellBellStacks = 0;
   let multiLensStacks = 0;
+  let wideLensStacks = 0;
   let reviverSeed = false;
   const typeBoosts: Record<number, number> = {};
 
@@ -398,6 +429,8 @@ function snapshotMon(scene: BattleScene, mon: Pokemon, partyIndex: number, check
         }
       } else if (idLower.includes("multi_lens")) {
         multiLensStacks += stacks;
+      } else if (idLower.includes("wide_lens")) {
+        wideLensStacks += stacks;
       } else if (idLower.includes("reviver_seed")) {
         reviverSeed = true;
       }
@@ -435,6 +468,7 @@ function snapshotMon(scene: BattleScene, mon: Pokemon, partyIndex: number, check
     leftoversStacks,
     shellBellStacks,
     multiLensStacks,
+    wideLensStacks,
     reviverSeed,
     typeBoosts,
     moves,
@@ -601,7 +635,7 @@ function pickBestAutoReplacement(party: SimMon[], activeIdx: number, opponent: S
  * `pAction`: 0..3 = move index, 8..13 = switch to party slot `pAction - 8`.
  * `eMoveIdx`: 0..3 = enemy move index.
  */
-function simulateTurn(state: SimState, pAction: number, eMoveIdx: number): SimState {
+function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forcePlayerMiss = false): SimState {
   const next = cloneState(state);
   next.turns++;
 
@@ -630,10 +664,20 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number): SimSt
     const ePrio = eMove?.priority ?? 0;
     const pFirst = pPrio === ePrio ? effStat(pMon, Stat.SPD) >= effStat(eMon, Stat.SPD) : pPrio > ePrio;
 
-    if (pFirst) {
+    const executePlayerMove = () => {
       if (pMove && pMon.hp > 0 && eMon.hp > 0 && pMon.status !== StatusEffect.SLEEP) {
-        applyMoveEffect(pMon, pMove, eMon, next.weather, next.terrain);
+        if (forcePlayerMiss) {
+          if (pMove.pp > 0) {
+            pMove.pp--;
+          }
+        } else {
+          applyMoveEffect(pMon, pMove, eMon, next.weather, next.terrain);
+        }
       }
+    };
+
+    if (pFirst) {
+      executePlayerMove();
       if (eMove && eMon.hp > 0 && pMon.hp > 0 && eMon.status !== StatusEffect.SLEEP) {
         applyMoveEffect(eMon, eMove, pMon, next.weather, next.terrain);
       }
@@ -641,9 +685,7 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number): SimSt
       if (eMove && eMon.hp > 0 && pMon.hp > 0 && eMon.status !== StatusEffect.SLEEP) {
         applyMoveEffect(eMon, eMove, pMon, next.weather, next.terrain);
       }
-      if (pMove && pMon.hp > 0 && eMon.hp > 0 && pMon.status !== StatusEffect.SLEEP) {
-        applyMoveEffect(pMon, pMove, eMon, next.weather, next.terrain);
-      }
+      executePlayerMove();
     }
   }
 
@@ -821,14 +863,16 @@ function getOrderedPlayerActions(
     let hint = 0;
     let tag = "";
     if (mv.category !== MoveCategory.STATUS && mv.power > 0) {
-      const dmg = calcDamage(pMon, mv, eMon, state.weather, state.terrain);
+      const effAcc = getEffectiveAccuracy(pMon, mv, eMon, state.weather);
+      const dmg = calcDamage(pMon, mv, eMon, state.weather, state.terrain, true);
       const ratio = dmg / Math.max(1, eMon.hp);
+      const accTag = effAcc < 0.999 ? ` ${Math.round(effAcc * 100)}%` : "";
       if (ratio >= 1.0) {
-        hint = 200 + mv.accuracy * 20 + (mv.pp / mv.maxPp) * 10;
-        tag = " [OHKO]";
+        hint = 200 + effAcc * 30 + (mv.pp / mv.maxPp) * 10;
+        tag = ` [OHKO${accTag}]`;
       } else {
         hint = ratio * 150;
-        tag = ` [~${Math.min(100, Math.round(ratio * 100))}%]`;
+        tag = ` [~${Math.min(100, Math.round(ratio * 100))}%${accTag}]`;
       }
     } else if (HEAL_MOVES.has(mv.lowerName)) {
       hint = pMon.hp / pMon.maxHp < 0.5 ? 90 : -30;
@@ -1025,23 +1069,30 @@ export function runAlphaBetaSearch(
     label: a.label,
   }));
 
-  // Iterative Deepening: depth 1 -> 2 -> 3 (use previous depth ordering to maximize Alpha-Beta pruning!)
+  // Iterative Deepening with Expectiminimax Hit/Miss Chance Nodes at Root!
+  const rootPMon = rootState.playerParty[rootState.pActive];
+  const rootEMon = rootState.enemyParty[rootState.eActive];
   for (let depth = 1; depth <= maxDepth; depth++) {
     const iterCandidates: AlphaBetaCandidate[] = [];
     let alpha = Number.NEGATIVE_INFINITY;
     const eMoves = getOrderedEnemyMoves(rootState);
 
     for (const cand of bestCandidates) {
-      let worstForPlayer = Number.POSITIVE_INFINITY;
+      const isMove = cand.action >= ACTION_RANGES.MOVE_T0_START && cand.action < ACTION_RANGES.SWITCH_START;
+      const pMove = isMove ? rootPMon.moves[cand.action] : undefined;
+      const effAcc = pMove ? getEffectiveAccuracy(rootPMon, pMove, rootEMon, rootState.weather) : 1.0;
+
+      // Branch 1: HIT (or Switch)
+      let worstHit = Number.POSITIVE_INFINITY;
       for (const emIdx of eMoves.length > 0 ? eMoves : [-1]) {
-        const nextState = simulateTurn(rootState, cand.action, emIdx);
-        const val = searchMax(nextState, depth - 1, alpha, worstForPlayer);
-        if (val < worstForPlayer) {
-          worstForPlayer = val;
+        const nextState = simulateTurn(rootState, cand.action, emIdx, false);
+        const val = searchMax(nextState, depth - 1, effAcc < 0.999 ? Number.NEGATIVE_INFINITY : alpha, worstHit);
+        if (val < worstHit) {
+          worstHit = val;
         }
-        if (worstForPlayer <= alpha) {
+        if (effAcc >= 0.999 && worstHit <= alpha) {
           prunes++;
-          break; // Alpha cutoff at root!
+          break; // Exact Alpha cutoff for 100%-acc moves & switches!
         }
         if (timedOut) {
           break;
@@ -1050,9 +1101,31 @@ export function runAlphaBetaSearch(
       if (timedOut) {
         break;
       }
-      iterCandidates.push({ action: cand.action, score: worstForPlayer, label: cand.label });
-      if (worstForPlayer > alpha) {
-        alpha = worstForPlayer;
+
+      // Branch 2: MISS (Expectiminimax chance node for <100% accuracy moves!)
+      let finalScore = worstHit;
+      if (effAcc < 0.999) {
+        let worstMiss = Number.POSITIVE_INFINITY;
+        for (const emIdx of eMoves.length > 0 ? eMoves : [-1]) {
+          const missState = simulateTurn(rootState, cand.action, emIdx, true);
+          const val = searchMax(missState, Math.max(0, depth - 2), Number.NEGATIVE_INFINITY, worstMiss);
+          if (val < worstMiss) {
+            worstMiss = val;
+          }
+          if (timedOut) {
+            break;
+          }
+        }
+        if (timedOut) {
+          break;
+        }
+        // Risk-averse expected value: missing a move that causes a wipe heavily penalizes gambling!
+        finalScore = effAcc * worstHit + (1 - effAcc) * worstMiss;
+      }
+
+      iterCandidates.push({ action: cand.action, score: finalScore, label: cand.label });
+      if (finalScore > alpha) {
+        alpha = finalScore;
       }
     }
 

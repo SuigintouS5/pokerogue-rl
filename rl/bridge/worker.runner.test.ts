@@ -63,6 +63,12 @@ class HeadlessPokeRogueSession {
   private game!: GameManager;
   private maxWave = 20;
   private maxBattleSteps = 60;
+  private maxRetries = 0;
+  private retriesUsedOnWave = 0;
+  private waveSnapIndex = 0;
+  private waveStartSnap: any = null;
+  private bannedTurn1Actions = new Set<number>();
+  private turn1ActionTaken: number | null = null;
   private battleSteps = 0;
   private episodeSteps = 0;
   private shopPurchasesThisWave = 0;
@@ -363,6 +369,34 @@ class HeadlessPokeRogueSession {
 
       if (phaseName === "GameOverPhase" || phaseName === "TitlePhase" || phaseName === "EndCardPhase") {
         const won = phaseName === "EndCardPhase" || wave > this.maxWave;
+        // Smart Wave Retry: if enabled and we have retries left on this wave, ban the failing Turn-1 action
+        // and reload the wave start snapshot so Alpha-Beta tries the #2/#3 alternative line (shifts seeded RNG)!
+        if (!won && phaseName === "GameOverPhase" && this.retriesUsedOnWave < this.maxRetries && this.waveStartSnap) {
+          if (this.turn1ActionTaken !== null) {
+            this.bannedTurn1Actions.add(this.turn1ActionTaken);
+          }
+          this.retriesUsedOnWave++;
+          this.turn1ActionTaken = null;
+          this.battleSteps = 0;
+          try {
+            scene.reset();
+            pm.clearPhaseQueue();
+            await (scene.gameData as any).initSessionFromData(this.waveStartSnap);
+            pm.pushNew("EncounterPhase", true);
+            const avail = scene.getPokemonAllowedInBattle().length;
+            pm.pushNew("SummonPhase", 0, true, true);
+            if (scene.currentBattle?.double && avail > 1) {
+              pm.pushNew("SummonPhase", 1, true, true);
+            }
+            pm.shiftPhase();
+            samePhaseTicks = 0;
+            lastPhaseObj = null;
+            await new Promise(r => setImmediate(r));
+            continue;
+          } catch {
+            // If session reload fails, fall through to normal Game Over
+          }
+        }
         return {
           terminated: true,
           truncated: false,
@@ -511,6 +545,19 @@ class HeadlessPokeRogueSession {
             continue;
           }
           const fieldIndex = (activePhase as any).getFieldIndex?.() ?? 0;
+          // Snapshot wave start state on Turn 1 of every new wave for Smart Wave Retry
+          const curWave = scene.currentBattle?.waveIndex ?? 1;
+          if (this.maxRetries > 0 && curWave !== this.waveSnapIndex && fieldIndex === 0) {
+            this.waveSnapIndex = curWave;
+            this.retriesUsedOnWave = 0;
+            this.bannedTurn1Actions.clear();
+            this.turn1ActionTaken = null;
+            try {
+              this.waveStartSnap = scene.gameData?.getSessionSaveData?.() ?? null;
+            } catch {
+              this.waveStartSnap = null;
+            }
+          }
           return {
             terminated: false,
             truncated: this.battleSteps >= this.maxBattleSteps,
@@ -680,6 +727,12 @@ class HeadlessPokeRogueSession {
   public async reset(req: RlResetRequest): Promise<RlStepResponse> {
     this.maxWave = req.max_wave ?? 20;
     this.maxBattleSteps = req.max_battle_steps ?? 60;
+    this.maxRetries = req.max_retries ?? 0;
+    this.retriesUsedOnWave = 0;
+    this.waveSnapIndex = 0;
+    this.waveStartSnap = null;
+    this.bannedTurn1Actions.clear();
+    this.turn1ActionTaken = null;
     this.autoGacha = Boolean(req.auto_gacha);
     this.gachaMachine = req.gacha_machine ?? "move_up";
     this.metaSavePath = req.meta_save_path ?? null;
@@ -805,7 +858,16 @@ class HeadlessPokeRogueSession {
     const phase = this.game.scene.phaseManager.getCurrentPhase();
     const phaseName = phase?.phaseName ?? "";
     const fieldIndex = (phase as any)?.getFieldIndex?.() ?? (phase as any)?.fieldIndex ?? 0;
-    const plan = planOptimalAction(this.game.scene, phaseName, fieldIndex);
+    const isTurn1 = phaseName === "CommandPhase" && fieldIndex === 0 && this.turn1ActionTaken === null;
+    const plan = planOptimalAction(
+      this.game.scene,
+      phaseName,
+      fieldIndex,
+      isTurn1 && this.bannedTurn1Actions.size > 0 ? this.bannedTurn1Actions : undefined,
+    );
+    if (isTurn1) {
+      this.turn1ActionTaken = plan.action;
+    }
     const res = await this.step(plan.action);
     res.info.chosen_action = plan.action;
     return res;

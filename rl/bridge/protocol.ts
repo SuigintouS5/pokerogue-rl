@@ -44,6 +44,7 @@ export interface RlResetRequest {
   starters?: number[];
   max_wave?: number;
   max_battle_steps?: number;
+  max_retries?: number;
   auto_gacha?: boolean;
   gacha_machine?: "move_up" | "legendary_up" | "shiny_up";
   meta_save_path?: string;

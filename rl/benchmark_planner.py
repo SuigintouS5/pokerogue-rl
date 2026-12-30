@@ -19,6 +19,7 @@ def main() -> None:
     parser.add_argument("--episodes", type=int, default=3)
     parser.add_argument("--suite", action="store_true", help="Run fixed 10-seed Classic benchmark suite (seeds 1000..1009)")
     parser.add_argument("--max-wave", type=int, default=200)
+    parser.add_argument("--retries", type=int, default=3, help="Max Smart Wave Retries per wave with Tabu action memory (default: 3)")
     parser.add_argument("--auto-gacha", action="store_true", default=True)
     parser.add_argument("--no-auto-gacha", action="store_false", dest="auto_gacha")
     parser.add_argument("--account-path", type=str, default=str(DEFAULT_ACCOUNT_PATH))
@@ -33,6 +34,7 @@ def main() -> None:
         starters=DEFAULT_STARTERS,
         max_wave=args.max_wave,
         max_battle_steps=80,
+        max_retries=args.retries,
         auto_gacha=args.auto_gacha,
         meta_save_path=account_path,
     )

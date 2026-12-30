@@ -49,6 +49,8 @@ export function installRlBrowserBridge(): void {
   let battleSteps = 0;
   let shopPurchasesThisWave = 0;
   let lastWave = 1;
+  const bannedTurn1Actions = new Set<number>();
+  let turn1ActionTaken: number | null = null;
 
   // --- Build lightweight HUD Overlay ---
   const hud = document.createElement("div");
@@ -248,6 +250,8 @@ export function installRlBrowserBridge(): void {
       lastWave = wave;
       battleSteps = 0;
       shopPurchasesThisWave = 0;
+      bannedTurn1Actions.clear();
+      turn1ActionTaken = null;
       waveChanged = true;
     }
 
@@ -365,6 +369,17 @@ export function installRlBrowserBridge(): void {
       }
     }
 
+    // Smart Wave Retry in Browser when Enable Retries opens GameOverPhase CONFIRM:
+    // Ban the Turn-1 action that led to the wipe so the retry explores a different seeded RNG line!
+    if (phaseName === "GameOverPhase" && uiMode === UiMode.CONFIRM) {
+      if (turn1ActionTaken !== null) {
+        bannedTurn1Actions.add(turn1ActionTaken);
+        turn1ActionTaken = null;
+      }
+      scene.ui?.processInput(Button.ACTION);
+      return;
+    }
+
     if (phaseName === "SelectBiomePhase" && uiMode === UiMode.OPTION_SELECT) {
       const optHandler = scene.ui.handlers[UiMode.OPTION_SELECT] as any;
       const options = optHandler?.config?.options as Array<{ label?: string; handler?: () => boolean }> | undefined;
@@ -459,7 +474,16 @@ export function installRlBrowserBridge(): void {
     }
 
     if (usePlannerMode) {
-      const pred = planOptimalAction(scene, phaseName, fieldIndex);
+      const isTurn1 = phaseName === "CommandPhase" && fieldIndex === 0 && turn1ActionTaken === null;
+      const pred = planOptimalAction(
+        scene,
+        phaseName,
+        fieldIndex,
+        isTurn1 && bannedTurn1Actions.size > 0 ? bannedTurn1Actions : undefined,
+      );
+      if (isTurn1) {
+        turn1ActionTaken = pred.action;
+      }
       renderPrediction(wave, phaseName, pred);
       inFlight = true;
       setTimeout(() => {

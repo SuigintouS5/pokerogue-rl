@@ -60,6 +60,7 @@ class PokeRogueEnv(gym.Env):
         starters: list[int] | None = None,
         max_wave: int = 20,
         max_battle_steps: int = 60,
+        max_retries: int = 0,
         auto_gacha: bool = False,
         gacha_machine: str = "move_up",
         meta_save_path: str | Path | None = None,
@@ -70,6 +71,7 @@ class PokeRogueEnv(gym.Env):
         self.starters = starters if starters is not None else list(DEFAULT_STARTERS)
         self.max_wave = max_wave
         self.max_battle_steps = max_battle_steps
+        self.max_retries = max_retries
         self.auto_gacha = auto_gacha
         self.gacha_machine = gacha_machine
         self.meta_save_path = str(Path(meta_save_path).resolve()) if meta_save_path else None
@@ -204,6 +206,7 @@ class PokeRogueEnv(gym.Env):
             "starters": list(starters),
             "max_wave": self.max_wave,
             "max_battle_steps": self.max_battle_steps,
+            "max_retries": self.max_retries,
             "auto_gacha": self.auto_gacha,
             "gacha_machine": self.gacha_machine,
         }
