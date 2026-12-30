@@ -1091,10 +1091,25 @@ function evaluateState(state: SimState): number {
   }
 
   const pActive = state.playerParty[state.pActive];
-  // Scale setup value by remaining enemy party size: setting up +1/+2 on Gym/Rival/E4 Lead #1 sweeps the rest!
+  const eActive = state.enemyParty[state.eActive];
+  const pCanDamageEnemy = Boolean(
+    pActive
+      && eActive
+      && pActive.hp > 0
+      && eActive.hp > 0
+      && pActive.moves.some(
+        mv =>
+          mv.pp > 0
+          && mv.category !== MoveCategory.STATUS
+          && mv.power > 0
+          && calcDamage(pActive, mv, eActive, state.weather, state.terrain) > 0,
+      ),
+  );
+  // Scale setup value by remaining enemy party size — ONLY when we can actually damage the active enemy!
+  // (Prevents Eternatus from suiciding with Nasty Plot against a Steel-type when out of Dragon Energy PP!)
   const sweepMult = eAlive >= 4 ? 3.0 : eAlive === 3 ? 2.1 : eAlive === 2 ? 1.35 : 0.85;
   const setupBonus =
-    pActive && pActive.hp / pActive.maxHp > 0.55
+    pActive && pCanDamageEnemy && pActive.hp / pActive.maxHp > 0.55
       ? (Math.min(3, Math.max(0, pActive.stages[Stat.ATK])) * 32
           + Math.min(3, Math.max(0, pActive.stages[Stat.SPATK])) * 32
           + Math.min(2, Math.max(0, pActive.stages[Stat.SPD])) * 28
@@ -1103,7 +1118,6 @@ function evaluateState(state: SimState): number {
         * sweepMult
       : 0;
 
-  const eActive = state.enemyParty[state.eActive];
   const bossDotBonus =
     eActive && eActive.hp > 0 && eActive.bossSegments > 1
       ? (eActive.seeded ? 360 : 0)
@@ -1170,19 +1184,27 @@ function getOrderedPlayerActions(
       }
       hint = pMon.hp / pMon.maxHp < 0.5 ? 90 : -30;
     } else if (USEFUL_STATUS_MOVES.has(mv.lowerName)) {
+      const isSetup =
+        PHYSICAL_SETUP_MOVES.has(mv.lowerName)
+        || SPECIAL_SETUP_MOVES.has(mv.lowerName)
+        || mv.lowerName === "shell smash";
+      // Never suicide-setup when walled (0 damage to enemy) or at low HP (<45%)!
+      if (isSetup && (!hasDamagingOption || pMon.hp / pMon.maxHp < 0.45)) {
+        continue;
+      }
       // Never use a Physical setup move if we have no usable Physical damaging moves (or vice versa for Special setup!)
       if (PHYSICAL_SETUP_MOVES.has(mv.lowerName)) {
         const hasPhysMove = pMon.moves.some(
           m => m.usable && m.pp > 0 && m.category === MoveCategory.PHYSICAL && m.power > 0,
         );
-        if (!hasPhysMove || pMon.stats[Stat.SPATK] > pMon.stats[Stat.ATK] * 1.2) {
+        if (!hasPhysMove || pMon.stats[Stat.SPATK] > pMon.stats[Stat.ATK] * 1.2 || pMon.stages[Stat.ATK] >= 2) {
           continue;
         }
       } else if (SPECIAL_SETUP_MOVES.has(mv.lowerName)) {
         const hasSpecMove = pMon.moves.some(
           m => m.usable && m.pp > 0 && m.category === MoveCategory.SPECIAL && m.power > 0,
         );
-        if (!hasSpecMove || pMon.stats[Stat.ATK] > pMon.stats[Stat.SPATK] * 1.2) {
+        if (!hasSpecMove || pMon.stats[Stat.ATK] > pMon.stats[Stat.SPATK] * 1.2 || pMon.stages[Stat.SPATK] >= 2) {
           continue;
         }
       }
