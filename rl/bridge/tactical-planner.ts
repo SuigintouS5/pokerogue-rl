@@ -654,17 +654,34 @@ export function scoreMoveForLearnset(mon: PlayerPokemon, move: any, existingMove
   const bossDotBonus = DAMAGING_BOSS_DOT_MOVES.has(name) ? 60 : 0;
   const utilityBonus = UTILITY_DAMAGING_MOVES.has(name) ? 20 : 0;
 
-  // Anti-Wall Coverage Bonus: if ALL of this Pokemon's STABs are resisted/immune by Steel or Fairy
-  // (e.g. Dragon/Poison Eternatus, Dragon/Psychic Latias), strongly reward Fire/Ground/Fighting or Poison/Steel coverage!
+  // General 18-Type Anti-Wall Coverage Bonus (works for ANY Pokemon, not just Steel/Fairy!):
+  // Find every defensive type that resists (<=0.5x) or is immune (0x) to ALL of this Pokemon's STABs / other moves,
+  // and reward candidate moves that break through those walls!
   let antiWallBonus = 0;
-  if (monTypes.length > 0 && effectivePower >= 65) {
-    const stabsWalledBySteel = monTypes.every(t => getTypeDamageMultiplier(t, PokemonType.STEEL) <= 0.5);
-    if (stabsWalledBySteel && getTypeDamageMultiplier(move.type, PokemonType.STEEL) >= 2) {
-      antiWallBonus += 28;
+  if (effectivePower >= 60) {
+    const existingAttackTypes = new Set<PokemonType>(monTypes);
+    for (const em of existingMoves) {
+      if (em && em !== move && em.category !== MoveCategory.STATUS && (em.power ?? 0) >= 50) {
+        existingAttackTypes.add(em.type as PokemonType);
+      }
     }
-    const stabsWalledByFairy = monTypes.every(t => getTypeDamageMultiplier(t, PokemonType.FAIRY) <= 0.5);
-    if (stabsWalledByFairy && getTypeDamageMultiplier(move.type, PokemonType.FAIRY) >= 2) {
-      antiWallBonus += 24;
+    if (existingAttackTypes.size > 0) {
+      let seWallBreaks = 0;
+      let immunityBreaks = 0;
+      for (let def = 0; def < NUM_REGULAR_TYPES; def++) {
+        const defType = def as PokemonType;
+        let bestExistingMult = 0;
+        for (const atkType of existingAttackTypes) {
+          bestExistingMult = Math.max(bestExistingMult, getTypeDamageMultiplier(atkType, defType));
+        }
+        const candMult = getTypeDamageMultiplier(move.type, defType);
+        if (bestExistingMult === 0 && candMult >= 1) {
+          immunityBreaks++;
+        } else if (bestExistingMult <= 0.5 && candMult >= 2) {
+          seWallBreaks++;
+        }
+      }
+      antiWallBonus = Math.min(34, seWallBreaks * 14 + immunityBreaks * 18);
     }
   }
 
