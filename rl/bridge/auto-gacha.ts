@@ -7,6 +7,7 @@ import { allAbilities, allMoves } from "#data/data-lists";
 import { Egg, type IEggOptions } from "#data/egg";
 import { Gender } from "#data/gender";
 import { getNatureStatMultiplier } from "#data/nature";
+import { getTypeDamageMultiplier } from "#data/type";
 import { AbilityAttr } from "#enums/ability-attr";
 import { DexAttr } from "#enums/dex-attr";
 import { EggSourceType } from "#enums/egg-source-types";
@@ -15,6 +16,7 @@ import { MoveCategory } from "#enums/move-category";
 import type { MoveId } from "#enums/move-id";
 import type { Nature } from "#enums/nature";
 import { Passive as PassiveAttr } from "#enums/passive";
+import { PokemonType } from "#enums/pokemon-type";
 import type { SpeciesId } from "#enums/species-id";
 import { EFFECTIVE_STATS, Stat } from "#enums/stat";
 import { VoucherType } from "#enums/voucher-type";
@@ -661,9 +663,44 @@ function pickBestUnlockedShiny(dex: any): { shiny: boolean; variant: Variant } {
   return { shiny: true, variant: 0 };
 }
 
+const NUM_REGULAR_TYPES = 18;
+const BOSS_COUNTER_TYPES = new Set<PokemonType>([
+  PokemonType.FAIRY,
+  PokemonType.STEEL,
+  PokemonType.GROUND,
+  PokemonType.ICE,
+]);
+
+function getSpeciesTypeMultiplier(atkType: PokemonType, defTypes: PokemonType[]): number {
+  let mult = 1;
+  for (const dt of defTypes) {
+    if (dt >= 0 && dt < NUM_REGULAR_TYPES) {
+      mult *= getTypeDamageMultiplier(atkType, dt);
+    }
+  }
+  return mult;
+}
+
+interface StarterCandidate {
+  speciesId: SpeciesId;
+  species: any;
+  types: PokemonType[];
+  cost: number;
+  baseCost: number;
+  unlockedEggMoves: MoveId[];
+  shinyLuck: number;
+  isUtility: boolean;
+  hasPokerus: boolean;
+  carryScore: number;
+}
+
 /**
- * Build a legal Classic team (total starter cost <= maxCost) from the account's unlocked starter pool,
- * prioritizing newly unlocked Egg Moves while keeping exploration diversity.
+ * Smart 10-Cost Classic Team Builder:
+ * 1) Picks the strongest unlocked Carry for Slot 0 (final-evo tier, BST, Passive, Egg Moves, S-tier Ability, IVs).
+ * 2) Greedily fills remaining cost budget to maximize team synergy:
+ *    - Avoids duplicate types & covers weaknesses of the Carry / team
+ *    - Prioritizes Fairy/Steel/Ground/Ice counters for Wave 195 Mega Rayquaza & Wave 200 Eternatus
+ *    - Values PokéRus (1.5x EXP), cheap Shiny Luck boosters, and 1 Pickup/Honey Gather utility slot.
  */
 export function buildStartersFromUnlockedPool(
   scene: BattleScene,
@@ -674,7 +711,7 @@ export function buildStartersFromUnlockedPool(
   const dexData = gd?.dexData ?? {};
   const starterData = gd?.starterData ?? {};
 
-  const candidates: Array<{ speciesId: SpeciesId; cost: number; unlockedEggMoves: MoveId[]; score: number }> = [];
+  const candidates: StarterCandidate[] = [];
 
   for (const [idStr, entry] of Object.entries(dexData)) {
     const dex = entry as any;
@@ -686,12 +723,16 @@ export function buildStartersFromUnlockedPool(
 
     const speciesId = Number(idStr) as SpeciesId;
     let cost = 3;
+    let baseCost = 3;
+    let species: any;
     try {
-      cost = gd.getSpeciesStarterValue?.(speciesId) ?? speciesDataRegistry.getStarterCost(speciesId);
+      species = speciesDataRegistry.getSpecies(speciesId);
+      baseCost = speciesDataRegistry.getStarterCost(speciesId);
+      cost = gd.getSpeciesStarterValue?.(speciesId) ?? baseCost;
     } catch {
       continue;
     }
-    if (!Number.isFinite(cost) || cost <= 0 || cost > maxCost) {
+    if (!species || !Number.isFinite(cost) || cost <= 0 || cost > maxCost) {
       continue;
     }
 
@@ -705,30 +746,173 @@ export function buildStartersFromUnlockedPool(
       }
     }
 
-    // Score favors starters with unlocked Passive, Cost Reduction, and Egg Moves + random jitter for pool diversity
+    const types: PokemonType[] = [];
+    if (typeof species.type1 === "number") {
+      types.push(species.type1);
+    }
+    if (typeof species.type2 === "number" && species.type2 !== species.type1) {
+      types.push(species.type2);
+    }
+
     const hasPassive = Boolean((sEntry?.passiveAttr ?? 0) & PassiveAttr.UNLOCKED);
-    const vr = sEntry?.valueReduction ?? 0;
-    const score = (hasPassive ? 3.0 : 0) + vr * 1.0 + unlockedEggMoves.length * 2.5 + Math.random() * 3.0;
-    candidates.push({ speciesId, cost, unlockedEggMoves, score });
+    const vr = Number(sEntry?.valueReduction) || 0;
+    const shinyInfo = pickBestUnlockedShiny(dex);
+    const shinyLuck = shinyInfo.shiny ? shinyInfo.variant + 1 : 0;
+    const ivs: number[] = Array.isArray(dex?.ivs) && dex.ivs.length === 6 ? dex.ivs : [15, 15, 15, 15, 15, 15];
+    const avgIv = ivs.reduce((a, b) => a + (Number(b) || 0), 0) / 6;
+
+    const bestAbIdx = pickBestUnlockedAbilityIndex(Number(sEntry?.abilityAttr) || 0, species, unlockedEggMoves);
+    const bestAbId = bestAbIdx === 2 ? species.abilityHidden : bestAbIdx === 1 ? species.ability2 : species.ability1;
+    const bestAbName = String(allAbilities[bestAbId]?.name ?? "").toLowerCase();
+    const abilityBonus = S_TIER_ABILITIES.has(bestAbName)
+      ? 20
+      : A_TIER_ABILITIES.has(bestAbName)
+        ? 10
+        : BAD_ABILITIES.has(bestAbName)
+          ? -30
+          : 0;
+    const isUtility = bestAbName === "pickup" || bestAbName === "honey gather";
+    const hasPokerus = Boolean((gd as any)?.isSpeciesPokerus?.(speciesId));
+
+    const carryScore =
+      baseCost * 14
+      + (species.baseTotal ?? 300) * 0.08
+      + (hasPassive ? 24 : 0)
+      + unlockedEggMoves.length * 14
+      + vr * 6
+      + abilityBonus
+      + (avgIv / 31) * 10
+      + shinyLuck * 5
+      + Math.random() * 6;
+
+    candidates.push({
+      speciesId,
+      species,
+      types,
+      cost,
+      baseCost,
+      unlockedEggMoves,
+      shinyLuck,
+      isUtility,
+      hasPokerus,
+      carryScore,
+    });
   }
 
-  candidates.sort((a, b) => b.score - a.score);
-
-  const chosen: Array<{ speciesId: SpeciesId; unlockedEggMoves: MoveId[] }> = [];
+  const chosen: StarterCandidate[] = [];
+  const remainingPool = [...candidates];
   let remainingCost = maxCost;
-  for (const c of candidates) {
-    if (chosen.length >= 6) {
+
+  // 1. Slot 0: Pick the strongest Primary Carry
+  if (remainingPool.length > 0) {
+    remainingPool.sort((a, b) => b.carryScore - a.carryScore);
+    const leadIdx = remainingPool.findIndex(c => c.cost <= remainingCost);
+    if (leadIdx >= 0) {
+      const lead = remainingPool.splice(leadIdx, 1)[0];
+      chosen.push(lead);
+      remainingCost -= lead.cost;
+    }
+  }
+
+  // 2. Greedily add teammates that maximize synergy, weakness coverage, Boss counters, PokéRus, Shiny Luck & Utility
+  while (chosen.length < 6 && remainingCost > 0) {
+    const teamTypeCounts = new Map<PokemonType, number>();
+    let teamHasUtility = false;
+    let teamHasPokerus = false;
+    for (const member of chosen) {
+      if (member.isUtility) {
+        teamHasUtility = true;
+      }
+      if (member.hasPokerus) {
+        teamHasPokerus = true;
+      }
+      for (const t of member.types) {
+        teamTypeCounts.set(t, (teamTypeCounts.get(t) ?? 0) + 1);
+      }
+    }
+
+    const carry = chosen[0];
+    let bestIdx = -1;
+    let bestSynergyScore = Number.NEGATIVE_INFINITY;
+
+    for (let i = 0; i < remainingPool.length; i++) {
+      const c = remainingPool[i];
+      if (c.cost > remainingCost) {
+        continue;
+      }
+
+      let score = c.carryScore * 0.55;
+      if (c.hasPokerus && !teamHasPokerus) {
+        score += 55;
+      }
+      if (c.isUtility && !teamHasUtility && c.cost <= 3) {
+        score += 38;
+      }
+      if (c.shinyLuck > 0) {
+        // Cheap high-tier Shinies give huge Luck per starter cost!
+        score += c.shinyLuck * (26 / Math.max(1, c.cost));
+      }
+
+      // Type diversity + Wave 195 Rayquaza / Wave 200 Eternatus counter coverage
+      for (const t of c.types) {
+        const count = teamTypeCounts.get(t) ?? 0;
+        if (count === 0) {
+          score += 16;
+          if (BOSS_COUNTER_TYPES.has(t)) {
+            score += 20;
+          }
+        } else if (count === 1) {
+          score -= 14;
+        } else {
+          score -= 35;
+        }
+      }
+
+      // Defensive synergy: reward resisting types that our Carry (or 2+ teammates) are weak to
+      let coveredWeaknesses = 0;
+      for (let atk = 0; atk < NUM_REGULAR_TYPES; atk++) {
+        const atkType = atk as PokemonType;
+        const carryWeak = carry ? getSpeciesTypeMultiplier(atkType, carry.types) >= 2 : false;
+        let teamWeakCount = 0;
+        for (const m of chosen) {
+          if (getSpeciesTypeMultiplier(atkType, m.types) >= 2) {
+            teamWeakCount++;
+          }
+        }
+        if ((carryWeak || teamWeakCount >= 2) && getSpeciesTypeMultiplier(atkType, c.types) <= 0.5) {
+          coveredWeaknesses++;
+        }
+      }
+      score += Math.min(36, coveredWeaknesses * 10);
+
+      if (score > bestSynergyScore) {
+        bestSynergyScore = score;
+        bestIdx = i;
+      }
+    }
+
+    if (bestIdx < 0) {
       break;
     }
-    if (c.cost <= remainingCost) {
-      chosen.push({ speciesId: c.speciesId, unlockedEggMoves: c.unlockedEggMoves });
-      remainingCost -= c.cost;
-    }
+    const picked = remainingPool.splice(bestIdx, 1)[0];
+    chosen.push(picked);
+    remainingCost -= picked.cost;
   }
 
   if (chosen.length === 0) {
     for (const sid of fallbackSpeciesIds) {
-      chosen.push({ speciesId: sid, unlockedEggMoves: [] });
+      chosen.push({
+        speciesId: sid,
+        species: speciesDataRegistry.getSpecies(sid),
+        types: [],
+        cost: 3,
+        baseCost: 3,
+        unlockedEggMoves: [],
+        shinyLuck: 0,
+        isUtility: false,
+        hasPokerus: false,
+        carryScore: 0,
+      });
     }
   }
 
