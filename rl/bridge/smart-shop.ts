@@ -12,11 +12,12 @@ import { executeAction } from "./action-executor";
 import { ACTION_RANGES } from "./protocol";
 
 // X-Items last 5 waves in PokéRogue -> widen pickup window to 4 waves before every Major Boss!
-const MID_BOSS_X_WAVES = new Set([111, 112, 113, 114, 141, 142, 143, 144, 161, 162, 163, 164]);
+const MID_BOSS_X_WAVES = new Set([111, 112, 113, 114, 141, 142, 143, 144]);
+const EVIL_BOSS2_X_WAVES = new Set([161, 162, 163, 164]);
 const ENDGAME_X_WAVES = new Set([
   178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 191, 192, 193, 194, 196, 197, 198, 199,
 ]);
-const PRE_BOSS_X_WAVES = new Set([...MID_BOSS_X_WAVES, ...ENDGAME_X_WAVES]);
+const PRE_BOSS_X_WAVES = new Set([...MID_BOSS_X_WAVES, ...EVIL_BOSS2_X_WAVES, ...ENDGAME_X_WAVES]);
 const BOSS_COUNTER_TYPES = new Set<PokemonType>([
   PokemonType.FAIRY,
   PokemonType.STEEL,
@@ -604,14 +605,16 @@ function scoreRewardItem(
   }
 
   // X-Items: stat-matched to our Carry's Atk vs SpAtk, over the full 4-wave pre-Boss window (X-Items last 5 waves!)
-  // Moderate (+38) at mid-game so permanent S-tier items (Exp Charm, Soul Dew, Focus Band, Multi Lens) still win!
+  // Strong (+68) before Evil Team Boss 2 (W165 — #1 bottleneck!) and (+92) on E4 -> Rayquaza 195 -> Eternatus 200!
   if (isCombatXItem(text)) {
     if (!isXItemMatchingCarry(text, carry)) {
       score -= 15;
     } else if (ENDGAME_X_WAVES.has(wave)) {
-      score += 85;
+      score += 92;
+    } else if (EVIL_BOSS2_X_WAVES.has(wave)) {
+      score += 68;
     } else if (MID_BOSS_X_WAVES.has(wave)) {
-      score += 38;
+      score += 42;
     }
   }
 
