@@ -685,17 +685,23 @@ export function scoreMoveForLearnset(mon: PlayerPokemon, move: any, existingMove
     }
   }
 
-  // Strongly reward diverse type coverage (avoid stacking 2 Dragon or 2 Fire moves and dropping Fire/Fairy coverage!)
-  const duplicateTypePenalty = existingMoves.some(
-    em =>
+  // Strongly discourage stacking 2+ damaging moves of the exact same type (e.g. 3 Dragon moves on Eternatus!)
+  // Exceptions: Priority finishers (Extreme Speed/Ice Shard) or Boss DoT moves (Sappy Seed/Salt Cure)
+  let sameTypeBetterOrEqualCount = 0;
+  for (const em of existingMoves) {
+    if (
       em
       && em !== move
       && em.category !== MoveCategory.STATUS
       && em.type === move.type
-      && (em.power ?? 0) >= (move.power ?? 0),
-  )
-    ? -35
-    : 0;
+      && (em.power ?? 0) >= (move.power ?? 0)
+    ) {
+      sameTypeBetterOrEqualCount++;
+    }
+  }
+  const isPriorityOrDot = (move.priority ?? 0) > 0 || DAMAGING_BOSS_DOT_MOVES.has(name);
+  const duplicateTypePenalty =
+    sameTypeBetterOrEqualCount >= 2 ? -160 : sameTypeBetterOrEqualCount === 1 ? (isPriorityOrDot ? -25 : -85) : 0;
 
   return (
     effectivePower * stab * acc * Math.max(0.45, Math.min(1.35, statFit))

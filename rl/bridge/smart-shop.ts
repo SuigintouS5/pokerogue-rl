@@ -760,6 +760,25 @@ export function pickSmartShopAction(
     }
   }
 
+  // Endgame Reroll (strictly AFTER Wave 195: Waves 196..199 only!)
+  // Spend leftover cash fishing for Carry-matched X-Items, Master Ball, Reviver Seed, Multi Lens before Wave 200 Eternatus!
+  if (wave >= 196 && wave <= 199 && bestScore < 130) {
+    const modPhase = scene.phaseManager?.getCurrentPhase?.() as any;
+    const rerollCount: number = modPhase?.rerollCount ?? 0;
+    const rerollCost: number =
+      typeof modPhase?.getRerollCost === "function"
+        ? modPhase.getRerollCost(Boolean((scene as any).lockModifierTiers))
+        : -1;
+    const maxEndgameRerolls = wave === 199 ? 5 : 3;
+    const minCashNeeded = wave === 199 ? rerollCost : rerollCost * 2.5;
+    if (rerollCost >= 0 && rerollCount < maxEndgameRerolls && money >= minCashNeeded) {
+      return {
+        action: ACTION_RANGES.REROLL,
+        label: `Smart Shop: Reroll W${wave} (${rerollCost}₽)`,
+      };
+    }
+  }
+
   if (bestRewardIdx >= 0) {
     return {
       action: ACTION_RANGES.REWARD_START + bestRewardIdx,
