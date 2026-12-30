@@ -10,6 +10,7 @@ import { StatusEffect } from "#enums/status-effect";
 import type { EnemyPokemon, PlayerPokemon, Pokemon } from "#field/pokemon";
 import { runAlphaBetaSearch } from "./alphabeta-search";
 import { ACTION_RANGES, type RlInferenceResponse } from "./protocol";
+import { computePartyMemberKeepValue } from "./smart-shop";
 
 const NUM_REGULAR_TYPES = 18;
 const POKEBALL_TIERS: PokeballType[] = [
@@ -246,21 +247,28 @@ function evaluateWildCatchValue(
   }
   score += Math.min(30, weaknessCoverage * 12);
 
-  // If party is already 6/6, replace weak non-utility early mons (BST < 490) with strong late-game mons (BST >= 510)
-  let threshold = 45;
+  // If party is already 6/6, compare the wild mon's real value directly against our weakest party member
+  // (respecting unlocked Passive Abilities, Shiny, Legendary, Pickup, Boss counters, BST & Level!).
   if (party.length >= 6) {
-    const hasWeakReplaceable = party.some((p, idx) => {
-      if (idx === 0 || !p || p.shiny) {
-        return false;
+    let weakestKeepValue = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < party.length; i++) {
+      const p = party[i];
+      if (!p) {
+        weakestKeepValue = 0;
+        break;
       }
-      const sp = p.species as any;
-      const pBst: number = sp?.baseTotal ?? 300;
-      const ab = String(p.getAbility?.()?.name ?? "").toLowerCase();
-      return pBst < 490 && ab !== "pickup" && ab !== "honey gather" && !sp?.legendary && !sp?.subLegendary;
-    });
-    threshold = hasWeakReplaceable && bst >= 510 ? 58 : 85;
+      const kv = computePartyMemberKeepValue(p, i);
+      if (kv < weakestKeepValue) {
+        weakestKeepValue = kv;
+      }
+    }
+    const wildHasBossCounter = targetTypes.some(t => ETERNATUS_RAYQUAZA_COUNTER_TYPES.has(t));
+    const wildKeepValue =
+      bst * 0.25 + (target.level ?? 5) * 1.2 + (wildHasBossCounter ? 50 : 0) + Math.min(30, weaknessCoverage * 12);
+    // Only replace if the wild mon is genuinely a meaningful upgrade (+35 over our weakest member)
+    return { shouldCatch: score >= 55 && wildKeepValue > weakestKeepValue + 35, reason: synergyTag, score };
   }
-  return { shouldCatch: score >= threshold, reason: synergyTag, score };
+  return { shouldCatch: score >= 45, reason: synergyTag, score };
 }
 
 function getStageMultiplier(stage: number): number {

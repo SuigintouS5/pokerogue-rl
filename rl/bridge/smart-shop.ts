@@ -22,8 +22,45 @@ export interface SmartShopDecision {
 }
 
 /**
+ * Compute how valuable it is to KEEP a party member (protecting Slot 0 Carry, Shiny,
+ * Legendary, unlocked Passive Ability, Pickup/Honey Gather utility, Boss counters, BST & Level).
+ */
+export function computePartyMemberKeepValue(mon: PlayerPokemon, slotIndex: number): number {
+  const species = mon.species as any;
+  const bst: number = species?.baseTotal ?? 300;
+  const isShiny = Boolean(mon.shiny);
+  const isLegendary = Boolean(species?.legendary || species?.subLegendary || species?.mythical || bst >= 570);
+  const hasPassive = Boolean((mon as any).hasPassive?.());
+  const ab = String(mon.getAbility?.()?.name ?? "").toLowerCase();
+  const isUtility = ab === "pickup" || ab === "honey gather";
+  const types = mon.getTypes?.() ?? [];
+  const hasBossCounterType = types.some(t => BOSS_COUNTER_TYPES.has(t));
+
+  let keepValue = bst * 0.25 + (mon.level ?? 5) * 1.2;
+  if (slotIndex === 0) {
+    keepValue += 120; // Protect primary Hyper-Carry in slot 0
+  }
+  if (isShiny) {
+    keepValue += 220;
+  }
+  if (isLegendary) {
+    keepValue += 180;
+  }
+  if (hasPassive) {
+    keepValue += 160; // Strongly protect starters with unlocked Passive Ability!
+  }
+  if (isUtility) {
+    keepValue += 95;
+  }
+  if (hasBossCounterType) {
+    keepValue += 50;
+  }
+  return keepValue;
+}
+
+/**
  * Pick the weakest / lowest-synergy party member (index 0..5) to release
- * when catching a Shiny, Legendary, or S-tier counter with a full 6/6 party.
+ * when catching a Shiny, Legendary, or strictly stronger counter with a full 6/6 party.
  */
 export function pickWeakestPartySlotToRelease(party: PlayerPokemon[]): number {
   if (party.length === 0) {
@@ -37,32 +74,7 @@ export function pickWeakestPartySlotToRelease(party: PlayerPokemon[]): number {
     if (!mon) {
       return i;
     }
-    const species = mon.species as any;
-    const bst: number = species?.baseTotal ?? 300;
-    const isShiny = Boolean(mon.shiny);
-    const isLegendary = Boolean(species?.legendary || species?.subLegendary || species?.mythical || bst >= 570);
-    const ab = String(mon.getAbility?.()?.name ?? "").toLowerCase();
-    const isUtility = ab === "pickup" || ab === "honey gather";
-    const types = mon.getTypes?.() ?? [];
-    const hasBossCounterType = types.some(t => BOSS_COUNTER_TYPES.has(t));
-
-    let keepValue = bst * 0.25 + (mon.level ?? 5) * 1.5;
-    if (i === 0) {
-      keepValue += 80; // Protect primary carry in slot 0
-    }
-    if (isShiny) {
-      keepValue += 220;
-    }
-    if (isLegendary) {
-      keepValue += 180;
-    }
-    if (isUtility) {
-      keepValue += 95;
-    }
-    if (hasBossCounterType) {
-      keepValue += 50;
-    }
-
+    const keepValue = computePartyMemberKeepValue(mon, i);
     if (keepValue < worstValue) {
       worstValue = keepValue;
       worstIdx = i;
