@@ -272,13 +272,7 @@ class HeadlessPokeRogueSession {
       }
     }
 
-    // Mystery encounter / option select / biome select -> pick safe option 0
-    if ((mode === UiMode.OPTION_SELECT || mode === UiMode.CONFIRM) && !DECISION_PHASES.has(phaseName)) {
-      ui.processInput(Button.ACTION);
-      return true;
-    }
-
-    // Evolution / Egg hatching phases -> advance automatically
+    // Evolution / Egg hatching phases -> advance automatically and yield a tick for async hatch promises
     if (
       phaseName === "EvolutionPhase"
       || phaseName === "EndEvolutionPhase"
@@ -286,6 +280,12 @@ class HeadlessPokeRogueSession {
       || phaseName === "EggLapsePhase"
       || phaseName === "EggSummaryPhase"
     ) {
+      ui.processInput(Button.ACTION);
+      return false;
+    }
+
+    // Mystery encounter / option select / biome select -> pick safe option 0 and yield a tick
+    if ((mode === UiMode.OPTION_SELECT || mode === UiMode.CONFIRM) && !DECISION_PHASES.has(phaseName)) {
       ui.processInput(Button.ACTION);
       return false;
     }
