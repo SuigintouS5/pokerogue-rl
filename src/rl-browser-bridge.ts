@@ -15,7 +15,11 @@ import {
   snapshotMetaProgression,
 } from "../rl/bridge/auto-gacha";
 import { ACTION_RANGES, type RlInferenceResponse } from "../rl/bridge/protocol";
-import { pickSmartShopAction, pickWeakestPartySlotToRelease } from "../rl/bridge/smart-shop";
+import {
+  pickBestPartyTargetForItem,
+  pickSmartShopAction,
+  pickWeakestPartySlotToRelease,
+} from "../rl/bridge/smart-shop";
 import { type DecisionContext, encodeState } from "../rl/bridge/state-encoder";
 import { planOptimalAction } from "../rl/bridge/tactical-planner";
 
@@ -275,24 +279,7 @@ export function installRlBrowserBridge(): void {
       const partyHandler = scene.ui.handlers[UiMode.PARTY] as any;
       const party = scene.getPlayerParty?.() ?? [];
       const filter = partyHandler?.selectFilter ?? partyHandler?.pokemonFilter;
-      let bestIdx = -1;
-      let bestScore = Number.NEGATIVE_INFINITY;
-      for (let i = 0; i < party.length; i++) {
-        const mon = party[i];
-        if (!mon) {
-          continue;
-        }
-        if (typeof filter === "function" && filter(mon) !== null) {
-          continue;
-        }
-        const maxHp = Math.max(1, mon.getMaxHp?.() ?? 1);
-        const hpRatio = mon.hp / maxHp;
-        const score = mon.isFainted() ? 100 - i : (1 - hpRatio) * 10 - i * 0.1;
-        if (score > bestScore) {
-          bestScore = score;
-          bestIdx = i;
-        }
-      }
+      const bestIdx = pickBestPartyTargetForItem(party, filter);
       if (bestIdx >= 0 && typeof partyHandler?.selectCallback === "function") {
         const cb = partyHandler.selectCallback;
         partyHandler.selectCallback = null;

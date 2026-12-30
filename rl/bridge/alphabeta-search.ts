@@ -7,6 +7,12 @@ import { Stat } from "#enums/stat";
 import { StatusEffect } from "#enums/status-effect";
 import { WeatherType } from "#enums/weather-type";
 import type { Pokemon } from "#field/pokemon";
+import {
+  AttackTypeBoosterModifier,
+  HitHealModifier,
+  PokemonHeldItemModifier,
+  TurnHealModifier,
+} from "#modifiers/modifier";
 import { ACTION_RANGES } from "./protocol";
 
 const NUM_REGULAR_TYPES = 18;
@@ -39,6 +45,11 @@ interface SimMon {
   stages: [number, number, number, number, number, number]; // dummy0, ATK, DEF, SPATK, SPDEF, SPD
   status: StatusEffect;
   seeded: boolean;
+  leftoversStacks: number;
+  shellBellStacks: number;
+  multiLensStacks: number;
+  reviverSeed: boolean;
+  typeBoosts: Record<number, number>;
   moves: SimMove[];
 }
 
@@ -271,20 +282,23 @@ function calcDamage(
   }
 
   const base = (((2 * attacker.level) / 5 + 2) * power * (atk / def)) / 50 + 2;
-  let dmg = base * stab * eff * wtMult * 0.92 * move.accuracy;
+  const typeBoostStacks = attacker.typeBoosts[move.type] ?? 0;
+  const itemMult = typeBoostStacks > 0 ? 1 + 0.2 * typeBoostStacks : 1.0;
+  let dmg = base * stab * eff * wtMult * itemMult * 0.92 * move.accuracy;
 
-  // Boss HP Shield Bar capping (Wave 10, 195, 200 Eternatus)
-  if (defender.bossSegments > 1 && defender.bossSegmentIndex >= 1) {
+  // Boss HP Shield Bar capping (Wave 10, 195, 200 Eternatus); Multi Lens breaks through extra bars!
+  if (defender.bossSegments > 1 && defender.bossSegmentIndex >= 1 && attacker.multiLensStacks === 0) {
     const segmentSize = defender.maxHp / defender.bossSegments;
     const shieldFloor = segmentSize * defender.bossSegmentIndex;
     const maxAllowedThroughBar = Math.max(segmentSize * 0.25, defender.hp - shieldFloor + segmentSize * 0.15);
     dmg = Math.min(dmg, maxAllowedThroughBar);
   }
 
-  // Sturdy prevents OHKO from full HP (unless multi-hit)
+  // Sturdy prevents OHKO from full HP (unless multi-hit or Multi Lens)
   if (
     defender.ability === "sturdy"
     && defender.hp >= defender.maxHp
+    && attacker.multiLensStacks === 0
     && !DOUBLE_HIT_MOVES.has(move.lowerName)
     && !MULTI_HIT_MOVES.has(move.lowerName)
   ) {
@@ -317,7 +331,7 @@ function cloneState(s: SimState): SimState {
   };
 }
 
-function snapshotMon(mon: Pokemon, partyIndex: number, checkUsable: boolean): SimMon {
+function snapshotMon(scene: BattleScene, mon: Pokemon, partyIndex: number, checkUsable: boolean): SimMon {
   const maxHp = Math.max(1, mon.getMaxHp?.() ?? mon.stats?.[Stat.HP] ?? 1);
   const stagesRaw = (mon as any)?.summonData?.statStages as number[] | undefined;
   const moves: SimMove[] = [];
@@ -358,6 +372,38 @@ function snapshotMon(mon: Pokemon, partyIndex: number, checkUsable: boolean): Si
   const bossSegments: number = (mon as any).isBoss?.() ? ((mon as any).bossSegments ?? 2) : 1;
   const bossSegmentIndex: number = (mon as any).isBoss?.() ? ((mon as any).bossSegmentIndex ?? 0) : 0;
 
+  // Read real held items from scene.modifiers (Leftovers, Shell Bell, Type Boosters, Multi Lens, Reviver Seed)
+  let leftoversStacks = 0;
+  let shellBellStacks = 0;
+  let multiLensStacks = 0;
+  let reviverSeed = false;
+  const typeBoosts: Record<number, number> = {};
+
+  const monId = (mon as any).id;
+  if (monId !== undefined && Array.isArray(scene.modifiers)) {
+    for (const mod of scene.modifiers) {
+      if (!(mod instanceof PokemonHeldItemModifier) || mod.pokemonId !== monId) {
+        continue;
+      }
+      const stacks = Math.max(1, mod.getStackCount?.() ?? (mod as any).stackCount ?? 1);
+      const idLower = String((mod.type as any)?.id ?? "").toLowerCase();
+      if (mod instanceof TurnHealModifier || idLower.includes("leftovers")) {
+        leftoversStacks += stacks;
+      } else if (mod instanceof HitHealModifier || idLower.includes("shell_bell")) {
+        shellBellStacks += stacks;
+      } else if (mod instanceof AttackTypeBoosterModifier) {
+        const mt = (mod as any).moveType as number | undefined;
+        if (mt !== undefined) {
+          typeBoosts[mt] = (typeBoosts[mt] ?? 0) + stacks;
+        }
+      } else if (idLower.includes("multi_lens")) {
+        multiLensStacks += stacks;
+      } else if (idLower.includes("reviver_seed")) {
+        reviverSeed = true;
+      }
+    }
+  }
+
   return {
     partyIndex,
     name: mon.name ?? `Mon ${partyIndex + 1}`,
@@ -386,6 +432,11 @@ function snapshotMon(mon: Pokemon, partyIndex: number, checkUsable: boolean): Si
     ],
     status: mon.status?.effect ?? StatusEffect.NONE,
     seeded: false,
+    leftoversStacks,
+    shellBellStacks,
+    multiLensStacks,
+    reviverSeed,
+    typeBoosts,
     moves,
   };
 }
@@ -400,8 +451,8 @@ function buildInitialState(scene: BattleScene): SimState | null {
     return null;
   }
 
-  const playerParty = playerPartyRaw.slice(0, 6).map((m, idx) => snapshotMon(m, idx, m === pField0));
-  const enemyParty = enemyPartyRaw.slice(0, 6).map((m, idx) => snapshotMon(m, idx, false));
+  const playerParty = playerPartyRaw.slice(0, 6).map((m, idx) => snapshotMon(scene, m, idx, m === pField0));
+  const enemyParty = enemyPartyRaw.slice(0, 6).map((m, idx) => snapshotMon(scene, m, idx, false));
 
   const pActive = Math.max(0, playerPartyRaw.indexOf(pField0));
   const eActive = Math.max(0, enemyPartyRaw.indexOf(eField0));
@@ -451,6 +502,13 @@ function applyMoveEffect(
       && attacker.ability !== "magic guard"
     ) {
       attacker.hp = Math.max(0, attacker.hp - actualDealt * 0.33);
+    }
+    if (attacker.shellBellStacks > 0 && actualDealt > 0 && attacker.hp > 0) {
+      attacker.hp = Math.min(attacker.maxHp, attacker.hp + actualDealt * 0.125 * attacker.shellBellStacks);
+    }
+    if (defender.hp <= 0 && defender.reviverSeed) {
+      defender.reviverSeed = false;
+      defender.hp = defender.maxHp * 0.5;
     }
     return;
   }
@@ -578,7 +636,13 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number): SimSt
     }
   }
 
-  // End-of-turn residual damage (Leech Seed, Burn, Poison)
+  // End-of-turn residual damage & healing (Leech Seed, Burn, Poison, Leftovers)
+  if (pMon.hp > 0 && pMon.leftoversStacks > 0) {
+    pMon.hp = Math.min(pMon.maxHp, pMon.hp + (pMon.maxHp / 16) * pMon.leftoversStacks);
+  }
+  if (eMon.hp > 0 && eMon.leftoversStacks > 0) {
+    eMon.hp = Math.min(eMon.maxHp, eMon.hp + (eMon.maxHp / 16) * eMon.leftoversStacks);
+  }
   if (pMon.hp > 0 && eMon.hp > 0) {
     if (eMon.seeded) {
       const drain = eMon.maxHp / 8;
@@ -819,16 +883,30 @@ function getOrderedEnemyMoves(state: SimState): number[] {
   return scored.slice(0, 3).map(s => s.idx);
 }
 
+interface TtEntry {
+  depth: number;
+  value: number;
+  flag: 0 | 1 | 2; // 0 = EXACT, 1 = LOWERBOUND (alpha), 2 = UPPERBOUND (beta)
+}
+
+function makeStateKey(s: SimState): string {
+  const p = s.playerParty[s.pActive];
+  const e = s.enemyParty[s.eActive];
+  const pHps = s.playerParty.map(m => Math.round((m.hp / m.maxHp) * 20)).join(",");
+  const eHps = s.enemyParty.map(m => Math.round((m.hp / m.maxHp) * 20)).join(",");
+  return `${s.pActive}|${s.eActive}|${pHps}|${eHps}|${p.stages[1]},${p.stages[3]},${p.stages[5]},${p.status}|${e.stages[1]},${e.stages[3]},${e.stages[5]},${e.status},${e.seeded ? 1 : 0}|${s.turns}`;
+}
+
 /**
- * Stockfish-style Iterative Deepening Minimax with Alpha-Beta Pruning & Move Ordering.
- * Runs in <= `timeBudgetMs` (default 20ms) up to `maxDepth` (default 3–4 full turns = 6–8 plies).
+ * Stockfish-style Iterative Deepening Minimax with Alpha-Beta Pruning, Transposition Table & Move Ordering.
+ * Runs in <= `timeBudgetMs` (default 35ms) up to `maxDepth` (default 5 full turns = 10 plies).
  */
 export function runAlphaBetaSearch(
   scene: BattleScene,
   canSwitch: boolean,
-  maxDepth = 3,
-  timeBudgetMs = 20,
-  maxNodes = 3500,
+  maxDepth = 5,
+  timeBudgetMs = 35,
+  maxNodes = 8000,
 ): AlphaBetaResult | null {
   const rootState = buildInitialState(scene);
   if (!rootState) {
@@ -844,6 +922,7 @@ export function runAlphaBetaSearch(
   let nodesSearched = 0;
   let prunes = 0;
   let timedOut = false;
+  const tt = new Map<string, TtEntry>();
 
   function searchMax(state: SimState, depth: number, alpha: number, beta: number): number {
     nodesSearched++;
@@ -855,6 +934,25 @@ export function runAlphaBetaSearch(
     const term = isTerminal(state);
     if (term.done || depth <= 0) {
       return evaluateState(state);
+    }
+
+    const origAlpha = alpha;
+    const key = makeStateKey(state);
+    const cached = tt.get(key);
+    if (cached && cached.depth >= depth) {
+      if (cached.flag === 0) {
+        prunes++;
+        return cached.value;
+      }
+      if (cached.flag === 1 && cached.value > alpha) {
+        alpha = cached.value;
+      } else if (cached.flag === 2 && cached.value < beta) {
+        beta = cached.value;
+      }
+      if (alpha >= beta) {
+        prunes++;
+        return cached.value;
+      }
     }
 
     const pActions = getOrderedPlayerActions(state, depth >= 2);
@@ -894,6 +992,11 @@ export function runAlphaBetaSearch(
       if (timedOut) {
         break;
       }
+    }
+
+    if (!timedOut && tt.size < 6000) {
+      const flag: 0 | 1 | 2 = bestVal <= origAlpha ? 2 : bestVal >= beta ? 1 : 0;
+      tt.set(key, { depth, value: bestVal, flag });
     }
 
     return bestVal;

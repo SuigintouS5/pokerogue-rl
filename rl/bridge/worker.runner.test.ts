@@ -29,7 +29,7 @@ import {
   snapshotMetaProgression,
 } from "./auto-gacha";
 import { ACTION_COUNT, ACTION_RANGES, type RlRequest, type RlResetRequest, type RlStepResponse } from "./protocol";
-import { pickSmartShopAction, pickWeakestPartySlotToRelease } from "./smart-shop";
+import { pickBestPartyTargetForItem, pickSmartShopAction, pickWeakestPartySlotToRelease } from "./smart-shop";
 import { type DecisionContext, encodeState } from "./state-encoder";
 import { planOptimalAction } from "./tactical-planner";
 
@@ -190,26 +190,7 @@ class HeadlessPokeRogueSession {
       const party = scene.getPlayerParty();
       const filter = partyHandler?.selectFilter ?? partyHandler?.pokemonFilter;
       const partyUiMode = partyHandler?.partyUiMode;
-
-      let bestIdx = -1;
-      let bestScore = Number.NEGATIVE_INFINITY;
-      for (let i = 0; i < party.length; i++) {
-        const mon = party[i];
-        if (!mon) {
-          continue;
-        }
-        if (typeof filter === "function" && filter(mon) !== null) {
-          continue;
-        }
-        const maxHp = Math.max(1, mon.getMaxHp?.() ?? 1);
-        const hpRatio = mon.hp / maxHp;
-        // Prefer fainted mons for revives, most injured for heals, otherwise lead mon
-        const score = mon.isFainted() ? 100 - i : (1 - hpRatio) * 10 - i * 0.1;
-        if (score > bestScore) {
-          bestScore = score;
-          bestIdx = i;
-        }
-      }
+      const bestIdx = pickBestPartyTargetForItem(party, filter);
 
       if (bestIdx >= 0 && typeof partyHandler?.selectCallback === "function") {
         const cb = partyHandler.selectCallback;

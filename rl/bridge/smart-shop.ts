@@ -71,6 +71,77 @@ export function pickWeakestPartySlotToRelease(party: PlayerPokemon[]): number {
   return worstIdx;
 }
 
+/**
+ * Pick the optimal eligible party slot when a Shop/Reward item opens `UiMode.PARTY`:
+ * - Revive items -> pick highest-value fainted teammate (Slot 0 Carry first)
+ * - Healing items (where full-HP mons are filtered out) -> pick most injured teammate (Carry weighted)
+ * - Power-up items (Rare Candy, Vitamins, Held Items, Leftovers, Shell Bell, Multi Lens, Type Boosters, TMs)
+ *   -> ALWAYS funnel onto the Hyper-Carry (Slot 0, highest level & BST) instead of random injured bench mons!
+ */
+export function pickBestPartyTargetForItem(
+  party: PlayerPokemon[],
+  filter: ((mon: PlayerPokemon) => string | null) | undefined,
+): number {
+  const eligible: Array<{ idx: number; mon: PlayerPokemon; hpRatio: number }> = [];
+  let rejectedFullHpMon = false;
+  let hasAliveEligible = false;
+  let hasFaintedEligible = false;
+
+  for (let i = 0; i < party.length; i++) {
+    const mon = party[i];
+    if (!mon) {
+      continue;
+    }
+    const maxHp = Math.max(1, mon.getMaxHp?.() ?? 1);
+    const hpRatio = Math.max(0, mon.hp) / maxHp;
+    const isRejected = typeof filter === "function" && filter(mon) !== null;
+    if (isRejected) {
+      if (!mon.isFainted() && hpRatio >= 0.99) {
+        rejectedFullHpMon = true;
+      }
+      continue;
+    }
+    if (mon.isFainted()) {
+      hasFaintedEligible = true;
+    } else {
+      hasAliveEligible = true;
+    }
+    eligible.push({ idx: i, mon, hpRatio });
+  }
+
+  if (eligible.length === 0) {
+    return -1;
+  }
+
+  const isReviveItem = hasFaintedEligible && !hasAliveEligible;
+  const isHealItem = !isReviveItem && rejectedFullHpMon;
+
+  let bestIdx = eligible[0].idx;
+  let bestScore = Number.NEGATIVE_INFINITY;
+
+  for (const { idx, mon, hpRatio } of eligible) {
+    const bst: number = (mon.species as any)?.baseTotal ?? 300;
+    const lvl = mon.level ?? 5;
+    let score: number;
+    if (isReviveItem) {
+      // Revive highest-value teammate first (Slot 0 Carry strongly prioritized)
+      score = (idx === 0 ? 120 : 0) + lvl * 1.5 + bst * 0.1 - idx * 10;
+    } else if (isHealItem) {
+      // Heal most injured mon, with strong priority for keeping Slot 0 Carry healthy
+      score = (1 - hpRatio) * 100 + (idx === 0 ? 25 : 0) - idx * 3;
+    } else {
+      // Power-up / Held Item / Rare Candy / Vitamin / TM -> funnel straight onto Slot 0 Hyper-Carry!
+      score = (idx === 0 ? 150 : 0) + lvl * 1.2 + bst * 0.1 - idx * 18;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = idx;
+    }
+  }
+
+  return bestIdx;
+}
+
 function hasLowPpOnCarry(aliveMons: PlayerPokemon[]): boolean {
   for (const mon of aliveMons.slice(0, 2)) {
     for (const pm of mon.getMoveset?.() ?? []) {

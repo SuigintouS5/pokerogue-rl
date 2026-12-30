@@ -546,7 +546,7 @@ export function planOptimalAction(scene: BattleScene, phaseName: string, fieldIn
         }
 
         const canSwitch = actingMon.canSwitch?.() ?? true;
-        const ab = runAlphaBetaSearch(scene, canSwitch, 3, 20, 3500);
+        const ab = runAlphaBetaSearch(scene, canSwitch, 5, 35, 8000);
         if (ab && ab.candidates.length > 0) {
           const top3 = ab.candidates.slice(0, 3);
           const maxS = top3[0].score;
@@ -591,6 +591,27 @@ export function planOptimalAction(scene: BattleScene, phaseName: string, fieldIn
 
       const ally = battle?.double ? playerField[fieldIndex === 0 ? 1 : 0] : undefined;
       const allyAlive = Boolean(ally && !ally.isFainted());
+
+      // Double Battle: predict ally's best single-turn damage against each enemy so both teammates
+      // coordinate Turn-1 KOs (combined dmg >= 100%) and avoid overkill waste when ally already OHKOs enemy 0!
+      const allyBestDmgRatio = new Map<EnemyPokemon, number>();
+      if (battle?.double && allyAlive && ally) {
+        for (const e of aliveEnemies) {
+          let bestAllyRatio = 0;
+          for (const apm of ally.getMoveset?.() ?? []) {
+            const amv = apm?.getMove?.();
+            if (!amv || amv.category === MoveCategory.STATUS || (amv.power ?? 0) <= 0) {
+              continue;
+            }
+            const aest = estimateMoveDamage(ally, amv, e);
+            const expected = aest.ratioCurrentHp * aest.acc;
+            if (expected > bestAllyRatio) {
+              bestAllyRatio = expected;
+            }
+          }
+          allyBestDmgRatio.set(e, bestAllyRatio);
+        }
+      }
 
       // Focus-fire coordination in Double Battle: pick a shared priority enemy (lower HP% + higher threat)
       let focusTarget: EnemyPokemon | undefined;
@@ -729,8 +750,25 @@ export function planOptimalAction(scene: BattleScene, phaseName: string, fieldIn
             }
           }
 
-          // Double Battle: Focus-fire bonus on priority target + bonus for securing KO
-          if (aliveEnemies.length > 1) {
+          // Double Battle: Focus-fire, Coordinated Turn-1 KO, and Overkill-Avoidance
+          if (battle?.double && allyAlive) {
+            const allyRatio = allyBestDmgRatio.get(target) ?? 0;
+            if (!isReliableOhko && effectiveRatioCurHp + allyRatio >= 1.0 && effectiveRatioCurHp >= 0.25) {
+              // Combined 2-mon damage secures a Turn-1 KO (huge in 2v2 and 2v1 Wave 200 Eternatus)!
+              score += 48;
+            }
+            if (aliveEnemies.length > 1) {
+              if (isReliableOhko) {
+                score += 25;
+              }
+              if (fieldIndex === 1 && allyRatio >= 1.15 && target === focusTarget && !isEnemyAoe) {
+                // Slot 0 ally already guarantees OHKO on focusTarget -> redirect Slot 1 to the other enemy!
+                score -= 35;
+              } else if (target === focusTarget && !isEnemyAoe) {
+                score += 22;
+              }
+            }
+          } else if (aliveEnemies.length > 1) {
             if (isReliableOhko) {
               score += 25;
             }
