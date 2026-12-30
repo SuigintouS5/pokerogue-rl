@@ -56,6 +56,8 @@ interface SimMon {
   multiLensStacks: number;
   wideLensStacks: number;
   reviverSeed: boolean;
+  hasItem: boolean;
+  turnCount: number;
   typeBoosts: Record<number, number>;
   moves: SimMove[];
 }
@@ -67,6 +69,9 @@ interface SimState {
   eActive: number;
   weather: WeatherType;
   terrain: TerrainType;
+  trickRoom: boolean;
+  enemyReflect: boolean;
+  enemyLightScreen: boolean;
   turns: number;
   ppSpent: number;
 }
@@ -130,6 +135,43 @@ const MULTI_HIT_MOVES = new Set([
 ]);
 
 const HP_SCALED_MOVES = new Set(["dragon energy", "eruption", "water spout"]);
+const FIRST_TURN_ONLY_MOVES = new Set(["fake out", "first impression"]);
+const SELF_KO_MOVES = new Set(["explosion", "self-destruct", "misty explosion", "final gambit", "memento"]);
+const PIVOT_MOVES = new Set(["u-turn", "volt switch", "flip turn", "parting shot"]);
+const WEIGHT_OR_SPEED_MOVES = new Set([
+  "grass knot",
+  "low kick",
+  "heavy slam",
+  "heat crash",
+  "gyro ball",
+  "electro ball",
+]);
+const BOUNCEABLE_STATUS_MOVES = new Set([
+  "leech seed",
+  "will-o-wisp",
+  "thunder wave",
+  "glare",
+  "spore",
+  "sleep powder",
+  "hypnosis",
+  "yawn",
+  "dark void",
+  "toxic",
+]);
+
+function getEffectivePriority(attacker: SimMon, move: SimMove): number {
+  let prio = move.priority ?? 0;
+  if (hasAbility(attacker, "prankster") && move.category === MoveCategory.STATUS) {
+    prio += 1;
+  }
+  if (hasAbility(attacker, "triage") && (HEAL_MOVES.has(move.lowerName) || DRAIN_MOVES.has(move.lowerName))) {
+    prio += 3;
+  }
+  if (hasAbility(attacker, "gale wings") && move.type === PokemonType.FLYING && attacker.hp >= attacker.maxHp) {
+    prio += 1;
+  }
+  return prio;
+}
 
 const DOUBLE_ALLY_AOE_MOVES = new Set([
   "earthquake",
@@ -434,14 +476,51 @@ function calcDamage(
   weather: WeatherType = WeatherType.NONE,
   terrain: TerrainType = TerrainType.NONE,
   includeAccuracy = false,
+  enemyReflect = false,
+  enemyLightScreen = false,
 ): number {
-  if (move.category === MoveCategory.STATUS || move.power <= 0) {
+  if (move.category === MoveCategory.STATUS) {
+    return 0;
+  }
+  const basePower = WEIGHT_OR_SPEED_MOVES.has(move.lowerName) ? 80 : move.power;
+  if (basePower <= 0) {
+    return 0;
+  }
+  // Group 1: Conditional-fail moves (Fake Out / First Impression on turn 2+, Dream Eater on awake target)
+  if (FIRST_TURN_ONLY_MOVES.has(move.lowerName) && attacker.turnCount > 1) {
+    return 0;
+  }
+  if (move.lowerName === "dream eater" && defender.status !== StatusEffect.SLEEP) {
     return 0;
   }
   const rawEff = typeEff(move.type, defender.types);
   const eff = abilityTypeMultiplier(move.type, defender, rawEff);
   if (eff <= 0) {
     return 0;
+  }
+
+  const ignoreDefAb =
+    hasAbility(attacker, "mold breaker") || hasAbility(attacker, "teravolt") || hasAbility(attacker, "turboblaze");
+
+  // Group 4: Wonder Guard (Shedinja) blocks everything except Super Effective (>=2x)!
+  if (!ignoreDefAb && hasAbility(defender, "wonder guard") && eff < 2.0) {
+    return 0;
+  }
+
+  // Group 5: Priority-blocking Terrain (Psychic Terrain) & Abilities (Queenly Majesty / Dazzling / Armor Tail)
+  const effPrio = getEffectivePriority(attacker, move);
+  if (effPrio > 0) {
+    if (terrain === TerrainType.PSYCHIC && isGrounded(defender)) {
+      return 0;
+    }
+    if (
+      !ignoreDefAb
+      && (hasAbility(defender, "queenly majesty")
+        || hasAbility(defender, "dazzling")
+        || hasAbility(defender, "armor tail"))
+    ) {
+      return 0;
+    }
   }
 
   // Semi-invulnerable target (Fly, Bounce, Dig, Dive, Phantom Force) dodges normal moves this turn!
@@ -480,7 +559,30 @@ function calcDamage(
     ? effStat(defender, Stat.DEF, ignoreDefStages)
     : effStat(defender, isPhys ? Stat.DEF : Stat.SPDEF, ignoreDefStages);
 
-  let power = move.power;
+  let power = basePower;
+  // Group 3: Dynamic-power moves (Stored Power / Power Trip, Facade, Hex, Venoshock, Knock Off, Acrobatics)
+  if (move.lowerName === "stored power" || move.lowerName === "power trip") {
+    let posStages = 0;
+    for (let s = 1; s <= 5; s++) {
+      if ((attacker.stages[s] ?? 0) > 0) {
+        posStages += attacker.stages[s];
+      }
+    }
+    power = 20 + 20 * posStages;
+  } else if (move.lowerName === "facade" && attacker.status !== StatusEffect.NONE) {
+    power *= 2.0;
+  } else if (move.lowerName === "hex" && defender.status !== StatusEffect.NONE) {
+    power *= 2.0;
+  } else if (
+    move.lowerName === "venoshock"
+    && (defender.status === StatusEffect.POISON || defender.status === StatusEffect.TOXIC)
+  ) {
+    power *= 2.0;
+  } else if (move.lowerName === "knock off" && defender.hasItem) {
+    power *= 1.5;
+  } else if (move.lowerName === "acrobatics" && !attacker.hasItem) {
+    power *= 2.0;
+  }
   if (HP_SCALED_MOVES.has(move.lowerName)) {
     power = Math.max(1, Math.floor(power * (Math.max(0, attacker.hp) / Math.max(1, attacker.maxHp))));
   }
@@ -517,8 +619,6 @@ function calcDamage(
     specialMult *= 2.0;
   }
   // Defensive damage-halving abilities (Multiscale, Shadow Shield, Fur Coat, Ice Scales, Fluffy, Filter, Water Bubble)
-  const ignoreDefAb =
-    hasAbility(attacker, "mold breaker") || hasAbility(attacker, "teravolt") || hasAbility(attacker, "turboblaze");
   if (!ignoreDefAb) {
     if (
       (hasAbility(defender, "multiscale") || hasAbility(defender, "shadow shield"))
@@ -551,6 +651,15 @@ function calcDamage(
     }
   }
 
+  // Group 6: Reflect / Light Screen / Aurora Veil halve damage (bypassed by Infiltrator!)
+  if (!hasAbility(attacker, "infiltrator")) {
+    if (isPhys && enemyReflect) {
+      specialMult *= 0.5;
+    } else if (!isPhys && enemyLightScreen) {
+      specialMult *= 0.5;
+    }
+  }
+
   const base = (((2 * attacker.level) / 5 + 2) * power * (atk / def)) / 50 + 2;
   const typeBoostStacks = attacker.typeBoosts[move.type] ?? 0;
   const itemMult = typeBoostStacks > 0 ? 1 + 0.2 * typeBoostStacks : 1.0;
@@ -565,9 +674,10 @@ function calcDamage(
     dmg = Math.min(dmg, maxAllowedThroughBar);
   }
 
-  // Sturdy prevents OHKO from full HP (unless multi-hit or Multi Lens)
+  // Sturdy (ability OR passive) prevents OHKO from full HP (unless multi-hit, Multi Lens, or Mold Breaker)
   if (
-    defender.ability === "sturdy"
+    !ignoreDefAb
+    && hasAbility(defender, "sturdy")
     && defender.hp >= defender.maxHp
     && attacker.multiLensStacks === 0
     && !DOUBLE_HIT_MOVES.has(move.lowerName)
@@ -597,6 +707,9 @@ function cloneState(s: SimState): SimState {
     eActive: s.eActive,
     weather: s.weather,
     terrain: s.terrain,
+    trickRoom: s.trickRoom,
+    enemyReflect: s.enemyReflect,
+    enemyLightScreen: s.enemyLightScreen,
     turns: s.turns,
     ppSpent: s.ppSpent,
   };
@@ -653,6 +766,7 @@ function snapshotMon(scene: BattleScene, mon: Pokemon, partyIndex: number, check
   let wideLensStacks = 0;
   let reviverSeed = false;
   let hasAirBalloon = false;
+  let hasItem = false;
   const typeBoosts: Record<number, number> = {};
 
   const monId = (mon as any).id;
@@ -661,6 +775,7 @@ function snapshotMon(scene: BattleScene, mon: Pokemon, partyIndex: number, check
       if (!(mod instanceof PokemonHeldItemModifier) || mod.pokemonId !== monId) {
         continue;
       }
+      hasItem = true;
       const stacks = Math.max(1, mod.getStackCount?.() ?? (mod as any).stackCount ?? 1);
       const idLower = String((mod.type as any)?.id ?? "").toLowerCase();
       if (mod instanceof TurnHealModifier || idLower.includes("leftovers")) {
@@ -734,9 +849,33 @@ function snapshotMon(scene: BattleScene, mon: Pokemon, partyIndex: number, check
     multiLensStacks,
     wideLensStacks,
     reviverSeed,
+    hasItem,
+    turnCount: Math.max(1, Number((mon as any).turnData?.turnCount ?? (mon as any).turnCount ?? 1)),
     typeBoosts,
     moves,
   };
+}
+
+function readArenaFlags(scene: BattleScene): { trickRoom: boolean; enemyReflect: boolean; enemyLightScreen: boolean } {
+  let trickRoom = false;
+  let enemyReflect = false;
+  let enemyLightScreen = false;
+  const tags: any[] = (scene.arena as any)?.tags ?? [];
+  for (const tag of tags) {
+    const tName = String(tag?.tagType ?? tag?.constructor?.name ?? "").toLowerCase();
+    const isEnemySide = tag?.side === 1 || tag?.side === "enemy" || tag?.side === undefined;
+    if (tName.includes("trick_room") || tName.includes("trickroom")) {
+      trickRoom = true;
+    } else if (isEnemySide && (tName.includes("aurora_veil") || tName.includes("auroraveil"))) {
+      enemyReflect = true;
+      enemyLightScreen = true;
+    } else if (isEnemySide && tName.includes("reflect")) {
+      enemyReflect = true;
+    } else if (isEnemySide && (tName.includes("light_screen") || tName.includes("lightscreen"))) {
+      enemyLightScreen = true;
+    }
+  }
+  return { trickRoom, enemyReflect, enemyLightScreen };
 }
 
 function buildInitialState(scene: BattleScene): SimState | null {
@@ -757,6 +896,7 @@ function buildInitialState(scene: BattleScene): SimState | null {
 
   const weather: WeatherType = (scene.arena?.weather?.weatherType as WeatherType | undefined) ?? WeatherType.NONE;
   const terrain: TerrainType = (scene.arena?.terrain?.terrainType as TerrainType | undefined) ?? TerrainType.NONE;
+  const arenaFlags = readArenaFlags(scene);
 
   return {
     playerParty,
@@ -765,6 +905,9 @@ function buildInitialState(scene: BattleScene): SimState | null {
     eActive,
     weather,
     terrain,
+    trickRoom: arenaFlags.trickRoom,
+    enemyReflect: arenaFlags.enemyReflect,
+    enemyLightScreen: arenaFlags.enemyLightScreen,
     turns: 0,
     ppSpent: 0,
   };
@@ -780,17 +923,27 @@ function applyMoveEffect(
   defender: SimMon,
   weather: WeatherType,
   terrain: TerrainType,
+  enemyReflect = false,
+  enemyLightScreen = false,
 ): void {
   if (move.pp > 0) {
     move.pp--;
   }
 
-  if (move.category !== MoveCategory.STATUS && move.power > 0) {
+  // Group 2: Self-KO moves (Explosion, Self-Destruct, Misty Explosion, Final Gambit, Memento) KO the user!
+  if (SELF_KO_MOVES.has(move.lowerName)) {
+    const dmg = calcDamage(attacker, move, defender, weather, terrain, false, enemyReflect, enemyLightScreen);
+    defender.hp = Math.max(0, defender.hp - dmg);
+    attacker.hp = 0;
+    return;
+  }
+
+  if (move.category !== MoveCategory.STATUS && (move.power > 0 || WEIGHT_OR_SPEED_MOVES.has(move.lowerName))) {
     if (hasAbility(attacker, "stance change")) {
       attacker.isBladeForme = true;
     }
     const hadDisguise = defender.disguiseIntact;
-    const dmg = calcDamage(attacker, move, defender, weather, terrain);
+    const dmg = calcDamage(attacker, move, defender, weather, terrain, false, enemyReflect, enemyLightScreen);
     if (
       hadDisguise
       && dmg === 0
@@ -901,20 +1054,56 @@ function applyMoveEffect(
     attacker.stages[Stat.SPD] = clampStage(attacker.stages[Stat.SPD] + 2);
     attacker.stages[Stat.DEF] = clampStage(attacker.stages[Stat.DEF] - 1);
     attacker.stages[Stat.SPDEF] = clampStage(attacker.stages[Stat.SPDEF] - 1);
+  } else if (n === "belly drum") {
+    // Group 2: Belly Drum costs 50% Max HP to reach +6 Atk (fails if <= 50% HP!)
+    if (attacker.hp > attacker.maxHp * 0.5) {
+      attacker.hp = Math.max(1, attacker.hp - attacker.maxHp * 0.5);
+      attacker.stages[Stat.ATK] = 6;
+    }
+  } else if (n === "curse") {
+    if (attacker.types.includes(PokemonType.GHOST)) {
+      attacker.hp = Math.max(0, attacker.hp - attacker.maxHp * 0.5);
+      defender.seeded = true;
+    } else {
+      attacker.stages[Stat.ATK] = clampStage(attacker.stages[Stat.ATK] + 1);
+      attacker.stages[Stat.DEF] = clampStage(attacker.stages[Stat.DEF] + 1);
+      attacker.stages[Stat.SPD] = clampStage(attacker.stages[Stat.SPD] - 1);
+    }
   } else if (n === "growl") {
     defender.stages[Stat.ATK] = clampStage(defender.stages[Stat.ATK] - 1);
   } else if (n === "tail whip" || n === "leer") {
     defender.stages[Stat.DEF] = clampStage(defender.stages[Stat.DEF] - 1);
-  } else if (n === "leech seed") {
-    defender.seeded = true;
-  } else if (n === "will-o-wisp" && defender.status === StatusEffect.NONE) {
-    defender.status = StatusEffect.BURN;
-  } else if ((n === "thunder wave" || n === "glare") && defender.status === StatusEffect.NONE) {
-    defender.status = StatusEffect.PARALYSIS;
-  } else if ((n === "spore" || n === "sleep powder") && defender.status === StatusEffect.NONE) {
-    defender.status = StatusEffect.SLEEP;
-  } else if (n === "toxic" && defender.status === StatusEffect.NONE) {
-    defender.status = StatusEffect.TOXIC;
+  } else if (BOUNCEABLE_STATUS_MOVES.has(n)) {
+    // Group 5: Prankster status moves fail against Dark-type targets!
+    if (hasAbility(attacker, "prankster") && defender.types.includes(PokemonType.DARK)) {
+      return;
+    }
+    // Group 4: Magic Bounce reflects status moves back onto the attacker!
+    const bounced =
+      hasAbility(defender, "magic bounce")
+      && !hasAbility(attacker, "mold breaker")
+      && !hasAbility(attacker, "teravolt")
+      && !hasAbility(attacker, "turboblaze");
+    const target = bounced ? attacker : defender;
+    if (n === "leech seed" && !target.types.includes(PokemonType.GRASS)) {
+      target.seeded = true;
+    } else if (n === "will-o-wisp" && target.status === StatusEffect.NONE && !target.types.includes(PokemonType.FIRE)) {
+      target.status = StatusEffect.BURN;
+    } else if ((n === "thunder wave" || n === "glare") && target.status === StatusEffect.NONE) {
+      target.status = StatusEffect.PARALYSIS;
+    } else if (
+      (n === "spore" || n === "sleep powder" || n === "hypnosis" || n === "yawn" || n === "dark void")
+      && target.status === StatusEffect.NONE
+    ) {
+      target.status = StatusEffect.SLEEP;
+    } else if (
+      n === "toxic"
+      && target.status === StatusEffect.NONE
+      && !target.types.includes(PokemonType.POISON)
+      && !target.types.includes(PokemonType.STEEL)
+    ) {
+      target.status = StatusEffect.TOXIC;
+    }
   }
 }
 
@@ -971,6 +1160,7 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
       pMon.stages = [0, 0, 0, 0, 0, 0];
       next.pActive = newSlot;
       pMon = next.playerParty[next.pActive];
+      pMon.turnCount = 1;
       // Intimidate drops opponent's Atk on switch-in!
       if (
         hasAbility(pMon, "intimidate")
@@ -990,9 +1180,11 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
     if (pMove) {
       next.ppSpent += pMove.maxPp <= 10 ? 1.5 : 1.0; // slight preference to conserve low-PP moves
     }
-    const pPrio = pMove?.priority ?? 0;
-    const ePrio = eMove?.priority ?? 0;
-    const pFirst = pPrio === ePrio ? effStat(pMon, Stat.SPD) >= effStat(eMon, Stat.SPD) : pPrio > ePrio;
+    const pPrio = pMove ? getEffectivePriority(pMon, pMove) : 0;
+    const ePrio = eMove ? getEffectivePriority(eMon, eMove) : 0;
+    const pSpd = effStat(pMon, Stat.SPD);
+    const eSpd = effStat(eMon, Stat.SPD);
+    const pFirst = pPrio === ePrio ? (next.trickRoom ? pSpd <= eSpd : pSpd >= eSpd) : pPrio > ePrio;
 
     const executePlayerMove = () => {
       if (pMove && pMon.hp > 0 && eMon.hp > 0 && pMon.status !== StatusEffect.SLEEP) {
@@ -1000,8 +1192,43 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
           if (pMove.pp > 0) {
             pMove.pp--;
           }
+        } else if (
+          (pMove.lowerName === "sucker punch" || pMove.lowerName === "thunderclap")
+          && (!eMove || eMove.category === MoveCategory.STATUS)
+        ) {
+          // Group 1: Sucker Punch / Thunderclap fail if target uses a Status move!
+          if (pMove.pp > 0) {
+            pMove.pp--;
+          }
+        } else if (pMove.lowerName === "baton pass") {
+          // Group 6: Baton Pass transfers all stat stages to the best healthy bench teammate!
+          if (pMove.pp > 0) {
+            pMove.pp--;
+          }
+          const rep = pickBestAutoReplacement(next.playerParty, next.pActive, eMon);
+          if (rep >= 0) {
+            const passedStages = [...pMon.stages] as [number, number, number, number, number, number];
+            pMon.stages = [0, 0, 0, 0, 0, 0];
+            next.pActive = rep;
+            pMon = next.playerParty[next.pActive];
+            pMon.stages = passedStages;
+            pMon.turnCount = 1;
+          }
         } else {
-          applyMoveEffect(pMon, pMove, eMon, next.weather, next.terrain);
+          applyMoveEffect(pMon, pMove, eMon, next.weather, next.terrain, next.enemyReflect, next.enemyLightScreen);
+          // Group 6: Pivot moves (U-turn, Volt Switch, Flip Turn, Parting Shot) switch out after hitting!
+          if (PIVOT_MOVES.has(pMove.lowerName) && pMon.hp > 0) {
+            const rep = pickBestAutoReplacement(next.playerParty, next.pActive, eMon);
+            if (rep >= 0) {
+              if (hasAbility(pMon, "regenerator")) {
+                pMon.hp = Math.min(pMon.maxHp, pMon.hp + pMon.maxHp * 0.33);
+              }
+              pMon.stages = [0, 0, 0, 0, 0, 0];
+              next.pActive = rep;
+              pMon = next.playerParty[next.pActive];
+              pMon.turnCount = 1;
+            }
+          }
         }
       }
     };
@@ -1034,10 +1261,18 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
     }
   }
 
-  // Clear 1-turn semi-invulnerable state after enemy attacks
+  // Clear 1-turn semi-invulnerable state, increment field turnCount, and trigger Speed Boost!
   if (pMon.hp > 0 && eMon.hp > 0) {
     eMon.semiInvulnerable = false;
     pMon.semiInvulnerable = false;
+    pMon.turnCount++;
+    eMon.turnCount++;
+    if (hasAbility(pMon, "speed boost")) {
+      pMon.stages[Stat.SPD] = clampStage(pMon.stages[Stat.SPD] + 1);
+    }
+    if (hasAbility(eMon, "speed boost")) {
+      eMon.stages[Stat.SPD] = clampStage(eMon.stages[Stat.SPD] + 1);
+    }
   }
 
   // End-of-turn residual damage & healing (Leech Seed, Burn, Poison, Leftovers)
