@@ -3,15 +3,22 @@ import { VALUE_REDUCTION_MAX } from "#app/constants";
 import { speciesDataRegistry } from "#app/global-species-data-registry";
 import { speciesEggMoves } from "#balance/egg-moves";
 import { getPassiveCandyCount, getSameSpeciesEggCandyCounts, getValueReductionCandyCounts } from "#balance/starters";
-import { allMoves } from "#data/data-lists";
+import { allAbilities, allMoves } from "#data/data-lists";
 import { Egg, type IEggOptions } from "#data/egg";
 import { Gender } from "#data/gender";
+import { getNatureStatMultiplier } from "#data/nature";
+import { AbilityAttr } from "#enums/ability-attr";
+import { DexAttr } from "#enums/dex-attr";
 import { EggSourceType } from "#enums/egg-source-types";
 import { EggTier } from "#enums/egg-type";
+import { MoveCategory } from "#enums/move-category";
 import type { MoveId } from "#enums/move-id";
+import type { Nature } from "#enums/nature";
 import { Passive as PassiveAttr } from "#enums/passive";
 import type { SpeciesId } from "#enums/species-id";
+import { EFFECTIVE_STATS, Stat } from "#enums/stat";
 import { VoucherType } from "#enums/voucher-type";
+import type { Variant } from "#sprites/variant";
 import { EggData } from "#system/egg-data";
 import type { Starter, StarterMoveset } from "#types/save-data";
 import { scoreMoveForLearnset } from "./tactical-planner";
@@ -314,6 +321,7 @@ export function mergeMetaProgressionSnapshots(
       hatchedCount: Math.max(prev.hatchedCount ?? 0, inc.hatchedCount ?? 0),
       seenAttr: `${(parseMaybeBigInt(prev.seenAttr) | parseMaybeBigInt(inc.seenAttr)).toString()}n`,
       caughtAttr: `${(parseMaybeBigInt(prev.caughtAttr) | parseMaybeBigInt(inc.caughtAttr)).toString()}n`,
+      natureAttr: (Number(prev.natureAttr) || 0) | (Number(inc.natureAttr) || 0),
       ivs: mergedIvs,
     };
   }
@@ -331,6 +339,7 @@ export function mergeMetaProgressionSnapshots(
       ...prev,
       ...inc,
       eggMoves: (Number(prev.eggMoves) || 0) | (Number(inc.eggMoves) || 0),
+      abilityAttr: (Number(prev.abilityAttr) || 0) | (Number(inc.abilityAttr) || 0),
       passiveAttr: (Number(prev.passiveAttr) || 0) | (Number(inc.passiveAttr) || 0),
       valueReduction: Math.max(Number(prev.valueReduction) || 0, Number(inc.valueReduction) || 0),
       candyCount: Math.max(Number(prev.candyCount) || 0, Number(inc.candyCount) || 0),
@@ -346,6 +355,310 @@ export function mergeMetaProgressionSnapshots(
     eggPity: incoming.eggPity ?? base.eggPity,
     unlockPity: incoming.unlockPity ?? base.unlockPity,
   };
+}
+
+const S_TIER_ABILITIES = new Set([
+  "huge power",
+  "pure power",
+  "wonder guard",
+  "moody",
+  "speed boost",
+  "protean",
+  "libero",
+  "beast boost",
+  "moxie",
+  "soul-heart",
+  "grim neigh",
+  "chilling neigh",
+  "drought",
+  "drizzle",
+  "sand stream",
+  "snow warning",
+  "electric surge",
+  "grassy surge",
+  "psychic surge",
+  "misty surge",
+  "magic guard",
+  "unaware",
+  "multiscale",
+  "shadow shield",
+  "regenerator",
+  "intimidate",
+  "prankster",
+  "adaptability",
+  "contrary",
+  "simple",
+  "fur coat",
+  "ice scales",
+  "good as gold",
+  "disguise",
+  "quark drive",
+  "protosynthesis",
+  "hadron engine",
+  "orichalcum pulse",
+  "sword of ruin",
+  "beads of ruin",
+  "tablets of ruin",
+  "vessel of ruin",
+  "parental bond",
+  "gorilla tactics",
+  "tough claws",
+  "sheer force",
+  "magic bounce",
+  "sturdy",
+  "technician",
+  "skill link",
+  "serene grace",
+  "water bubble",
+  "tinted lens",
+  "download",
+  "merciless",
+  "supreme overlord",
+  "sharpness",
+  "poison heal",
+  "guts",
+  "unburden",
+  "chlorophyll",
+  "swift swim",
+  "sand rush",
+  "slush rush",
+]);
+
+const A_TIER_ABILITIES = new Set([
+  "levitate",
+  "earth eater",
+  "flash fire",
+  "well-baked body",
+  "water absorb",
+  "storm drain",
+  "dry skin",
+  "volt absorb",
+  "lightning rod",
+  "motor drive",
+  "sap sipper",
+  "thick fat",
+  "filter",
+  "solid rock",
+  "prism armor",
+  "bulletproof",
+  "soundproof",
+  "pickup",
+  "honey gather",
+  "compound eyes",
+  "no guard",
+  "mold breaker",
+  "teravolt",
+  "turboblaze",
+  "infiltrator",
+  "clear body",
+  "white smoke",
+  "full metal body",
+  "defiant",
+  "competitive",
+  "justified",
+  "harvest",
+  "natural cure",
+  "shed skin",
+  "flame body",
+  "static",
+  "iron barbs",
+  "rough skin",
+  "gale wings",
+  "triage",
+  "reckless",
+  "iron fist",
+  "strong jaw",
+  "mega launcher",
+  "sniper",
+  "super luck",
+  "rock head",
+  "stamina",
+  "berserk",
+  "dauntless shield",
+  "intrepid sword",
+  "thermal exchange",
+  "purifying salt",
+  "fluffy",
+  "marvel scale",
+  "hustle",
+  "solar power",
+]);
+
+const BAD_ABILITIES = new Set(["truant", "slow start", "defeatist", "klutz", "stall"]);
+
+const PHYS_SYNERGY_ABILITIES = new Set([
+  "huge power",
+  "pure power",
+  "moxie",
+  "chilling neigh",
+  "tough claws",
+  "gorilla tactics",
+  "guts",
+  "defiant",
+  "intrepid sword",
+  "sharpness",
+  "iron fist",
+  "strong jaw",
+  "reckless",
+  "hustle",
+]);
+
+const SPEC_SYNERGY_ABILITIES = new Set([
+  "soul-heart",
+  "grim neigh",
+  "competitive",
+  "mega launcher",
+  "berserk",
+  "solar power",
+  "beads of ruin",
+]);
+
+function pickBestUnlockedAbilityIndex(abilityAttr: number, species: any, moveIds: MoveId[]): number {
+  const slots: Array<{ idx: number; bit: number; abilityId: number | undefined }> = [
+    { idx: 0, bit: AbilityAttr.ABILITY_1, abilityId: species?.ability1 },
+    { idx: 1, bit: AbilityAttr.ABILITY_2, abilityId: species?.ability2 },
+    { idx: 2, bit: AbilityAttr.ABILITY_HIDDEN, abilityId: species?.abilityHidden },
+  ];
+
+  const baseStats: number[] = species?.baseStats ?? [50, 50, 50, 50, 50, 50];
+  const baseAtk = baseStats[Stat.ATK] ?? 50;
+  const baseSpAtk = baseStats[Stat.SPATK] ?? 50;
+  const hasLowPowerMove = moveIds.some(mid => {
+    const mv = allMoves[mid];
+    return mv && mv.category !== MoveCategory.STATUS && (mv.power ?? 0) > 0 && (mv.power ?? 0) <= 60;
+  });
+
+  let bestIdx = 0;
+  let bestScore = Number.NEGATIVE_INFINITY;
+
+  for (const slot of slots) {
+    if (!slot.abilityId) {
+      continue;
+    }
+    // Always allow slot 0 as fallback if abilityAttr is 0 on fresh unlocks
+    const unlocked = (abilityAttr & slot.bit) !== 0 || (abilityAttr === 0 && slot.idx === 0);
+    if (!unlocked) {
+      continue;
+    }
+    const abName = String(allAbilities[slot.abilityId]?.name ?? "").toLowerCase();
+    let score = 20;
+    if (S_TIER_ABILITIES.has(abName)) {
+      score = 95;
+    } else if (A_TIER_ABILITIES.has(abName)) {
+      score = 68;
+    } else if (BAD_ABILITIES.has(abName)) {
+      score = -50;
+    }
+
+    if (PHYS_SYNERGY_ABILITIES.has(abName) && baseAtk >= baseSpAtk) {
+      score += 18;
+    }
+    if (SPEC_SYNERGY_ABILITIES.has(abName) && baseSpAtk >= baseAtk) {
+      score += 18;
+    }
+    if (abName === "technician" && hasLowPowerMove) {
+      score += 16;
+    }
+    if (slot.idx === 2) {
+      score += 4; // mild tie-breaker for Hidden Ability
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = slot.idx;
+    }
+  }
+
+  return bestIdx;
+}
+
+/**
+ * Compute optimal role weights across all 5 battle stats (ATK, DEF, SPATK, SPDEF, SPD)
+ * and select the best unlocked Nature via `getNatureStatMultiplier`:
+ * - Fast sweepers prioritize +SPD (Jolly/Timid) to secure 0-damage OHKOs
+ * - Slow breakers prioritize +ATK/+SPATK (Adamant/Modest)
+ * - Defensive walls prioritize +DEF/+SPDEF (Bold/Impish/Calm/Careful)
+ * - Unused offensive stats get ~0 weight so dumping them (-ATK or -SPATK) is free!
+ */
+function pickBestUnlockedNature(
+  scene: BattleScene,
+  dex: any,
+  species: any,
+  moveIds: MoveId[],
+  fallbackNature: Nature,
+): Nature {
+  const natureAttr: number = Number(dex?.natureAttr) || 0;
+  const unlockedNatures: Nature[] = scene.gameData?.getNaturesForAttr?.(natureAttr) ?? [];
+  if (unlockedNatures.length === 0) {
+    return fallbackNature;
+  }
+
+  const baseStats: number[] = species?.baseStats ?? [50, 50, 50, 50, 50, 50];
+  const baseAtk = baseStats[Stat.ATK] ?? 50;
+  const baseDef = baseStats[Stat.DEF] ?? 50;
+  const baseSpAtk = baseStats[Stat.SPATK] ?? 50;
+  const baseSpDef = baseStats[Stat.SPDEF] ?? 50;
+  const baseSpd = baseStats[Stat.SPD] ?? 50;
+
+  let physCount = 0;
+  let specCount = 0;
+  for (const mid of moveIds) {
+    const mv = allMoves[mid];
+    if (!mv) {
+      continue;
+    }
+    if (mv.category === MoveCategory.PHYSICAL) {
+      physCount++;
+    } else if (mv.category === MoveCategory.SPECIAL) {
+      specCount++;
+    }
+  }
+
+  const maxOff = Math.max(baseAtk, baseSpAtk);
+  const maxDef = Math.max(baseDef, baseSpDef);
+  const isWall = maxDef >= maxOff + 15 || (physCount === 0 && specCount === 0);
+  const isPhysBias = physCount > specCount || (physCount === specCount && baseAtk >= baseSpAtk);
+  const isMixed = physCount > 0 && specCount > 0 && Math.abs(baseAtk - baseSpAtk) <= 15;
+
+  // Stat weights reflect marginal battle value of +10% / -10% on each stat
+  const weights: Record<number, number> = {
+    [Stat.ATK]: isWall ? 0.15 : isMixed ? 0.85 : isPhysBias ? 1.0 : 0.05,
+    [Stat.SPATK]: isWall ? 0.15 : isMixed ? 0.85 : isPhysBias ? 0.05 : 1.0,
+    [Stat.DEF]: isWall ? (baseDef >= baseSpDef ? 1.15 : 0.85) : 0.45,
+    [Stat.SPDEF]: isWall ? (baseSpDef >= baseDef ? 1.15 : 0.85) : 0.45,
+    // Speed is huge for fast/mid-fast sweepers (going first = 0-damage OHKO), low for slow tanks
+    [Stat.SPD]: isWall ? 0.25 : baseSpd >= 85 ? 1.25 : baseSpd >= 70 ? 1.08 : baseSpd >= 55 ? 0.72 : 0.25,
+  };
+
+  let bestNature = unlockedNatures[0];
+  let bestScore = Number.NEGATIVE_INFINITY;
+  for (const nature of unlockedNatures) {
+    let score = 0;
+    for (const stat of EFFECTIVE_STATS) {
+      const mult = getNatureStatMultiplier(nature, stat);
+      score += (mult - 1.0) * (baseStats[stat] ?? 50) * (weights[stat] ?? 0.5);
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestNature = nature;
+    }
+  }
+
+  return bestNature;
+}
+
+function pickBestUnlockedShiny(dex: any): { shiny: boolean; variant: Variant } {
+  const caughtAttr = parseMaybeBigInt(dex?.caughtAttr);
+  if ((caughtAttr & DexAttr.SHINY) === 0n) {
+    return { shiny: false, variant: 0 };
+  }
+  if ((caughtAttr & DexAttr.VARIANT_3) !== 0n) {
+    return { shiny: true, variant: 2 };
+  }
+  if ((caughtAttr & DexAttr.VARIANT_2) !== 0n) {
+    return { shiny: true, variant: 1 };
+  }
+  return { shiny: true, variant: 0 };
 }
 
 /**
@@ -467,18 +780,23 @@ export function buildStartersFromUnlockedPool(
       }
     }
 
+    const sEntry = (starterData as any)[pick.speciesId];
+    const bestAbilityIndex = pickBestUnlockedAbilityIndex(Number(sEntry?.abilityAttr) || 0, species, mergedMoves);
+    const bestNature = pickBestUnlockedNature(scene, dex, species, mergedMoves, starterPokemon.nature);
+    const bestShiny = pickBestUnlockedShiny(dex);
+
     starters.push({
       speciesId: pick.speciesId,
-      shiny: false,
-      variant: 0,
+      shiny: bestShiny.shiny,
+      variant: bestShiny.variant,
       formIndex: 0,
-      abilityIndex: 0,
-      nature: starterPokemon.nature,
+      abilityIndex: bestAbilityIndex,
+      nature: bestNature,
       ivs,
       female: false,
       // Only pass moveset if non-empty; passing [] wipes out the Pokemon's default moveset!
       moveset: mergedMoves.length > 0 ? (mergedMoves as StarterMoveset) : undefined,
-      passive: Boolean(((starterData as any)[pick.speciesId]?.passiveAttr ?? 0) & PassiveAttr.ENABLED),
+      passive: Boolean((sEntry?.passiveAttr ?? 0) & PassiveAttr.ENABLED),
       pokerus: false,
       nickname: undefined,
       favorite: false,
