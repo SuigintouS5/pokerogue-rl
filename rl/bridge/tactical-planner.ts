@@ -598,7 +598,7 @@ export function scoreMoveForLearnset(mon: PlayerPokemon, move: any, existingMove
     return -100;
   }
   const name = String(move.name ?? "").toLowerCase();
-  if (SELF_KO_MOVES.has(name)) {
+  if (SELF_KO_MOVES.has(name) || OHKO_MOVES.has(name)) {
     return -200;
   }
 

@@ -478,6 +478,7 @@ function calcDamage(
   includeAccuracy = false,
   enemyReflect = false,
   enemyLightScreen = false,
+  isEnemyAttack = false,
 ): number {
   if (move.category === MoveCategory.STATUS) {
     return 0;
@@ -664,7 +665,9 @@ function calcDamage(
   const typeBoostStacks = attacker.typeBoosts[move.type] ?? 0;
   const itemMult = typeBoostStacks > 0 ? 1 + 0.2 * typeBoostStacks : 1.0;
   const accMult = includeAccuracy ? getEffectiveAccuracy(attacker, move, defender, weather) : 1.0;
-  let dmg = base * stab * eff * wtMult * itemMult * specialMult * 0.92 * accMult;
+  // Asymmetric Minimax roll: conservative 0.90x for player attacks, worst-case 1.00x max roll for enemy attacks!
+  const rollFactor = isEnemyAttack ? 1.0 : 0.9;
+  let dmg = base * stab * eff * wtMult * itemMult * specialMult * rollFactor * accMult;
 
   // Boss HP Shield Bar capping (Wave 10, 195, 200 Eternatus); Multi Lens breaks through extra bars!
   if (defender.bossSegments > 1 && defender.bossSegmentIndex >= 1 && attacker.multiLensStacks === 0) {
@@ -925,6 +928,7 @@ function applyMoveEffect(
   terrain: TerrainType,
   enemyReflect = false,
   enemyLightScreen = false,
+  isEnemyAttack = false,
 ): void {
   if (move.pp > 0) {
     move.pp--;
@@ -932,7 +936,17 @@ function applyMoveEffect(
 
   // Group 2: Self-KO moves (Explosion, Self-Destruct, Misty Explosion, Final Gambit, Memento) KO the user!
   if (SELF_KO_MOVES.has(move.lowerName)) {
-    const dmg = calcDamage(attacker, move, defender, weather, terrain, false, enemyReflect, enemyLightScreen);
+    const dmg = calcDamage(
+      attacker,
+      move,
+      defender,
+      weather,
+      terrain,
+      false,
+      enemyReflect,
+      enemyLightScreen,
+      isEnemyAttack,
+    );
     defender.hp = Math.max(0, defender.hp - dmg);
     attacker.hp = 0;
     return;
@@ -943,7 +957,17 @@ function applyMoveEffect(
       attacker.isBladeForme = true;
     }
     const hadDisguise = defender.disguiseIntact;
-    const dmg = calcDamage(attacker, move, defender, weather, terrain, false, enemyReflect, enemyLightScreen);
+    const dmg = calcDamage(
+      attacker,
+      move,
+      defender,
+      weather,
+      terrain,
+      false,
+      enemyReflect,
+      enemyLightScreen,
+      isEnemyAttack,
+    );
     if (
       hadDisguise
       && dmg === 0
@@ -1171,9 +1195,9 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
         eMon.stages[Stat.ATK] = clampStage(eMon.stages[Stat.ATK] - 1);
       }
     }
-    // Enemy gets a free hit on the switched-in Pokemon
+    // Enemy gets a free hit on the switched-in Pokemon (worst-case 1.0x max roll!)
     if (eMove && eMon.hp > 0 && pMon.hp > 0 && eMon.status !== StatusEffect.SLEEP) {
-      applyMoveEffect(eMon, eMove, pMon, next.weather, next.terrain);
+      applyMoveEffect(eMon, eMove, pMon, next.weather, next.terrain, false, false, true);
     }
   } else {
     const pMove = pMon.moves[pAction];
@@ -1236,11 +1260,11 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
     if (pFirst) {
       executePlayerMove();
       if (eMove && eMon.hp > 0 && pMon.hp > 0 && eMon.status !== StatusEffect.SLEEP) {
-        applyMoveEffect(eMon, eMove, pMon, next.weather, next.terrain);
+        applyMoveEffect(eMon, eMove, pMon, next.weather, next.terrain, false, false, true);
       }
     } else {
       if (eMove && eMon.hp > 0 && pMon.hp > 0 && eMon.status !== StatusEffect.SLEEP) {
-        applyMoveEffect(eMon, eMove, pMon, next.weather, next.terrain);
+        applyMoveEffect(eMon, eMove, pMon, next.weather, next.terrain, false, false, true);
       }
       executePlayerMove();
     }
@@ -1252,7 +1276,7 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
       if (enemyStillHasMons) {
         next.turns += 1;
         if (eMove && eMon.hp > 0 && eMon.status !== StatusEffect.SLEEP) {
-          applyMoveEffect(eMon, eMove, pMon, next.weather, next.terrain);
+          applyMoveEffect(eMon, eMove, pMon, next.weather, next.terrain, false, false, true);
         } else {
           // Even if eMon fainted, the next trainer mon comes in and gets a free turn on the recharging Carry
           pMon.hp = Math.max(0, pMon.hp - pMon.maxHp * 0.45);

@@ -79,6 +79,7 @@ class HeadlessPokeRogueSession {
   private battleSteps = 0;
   private episodeSteps = 0;
   private shopPurchasesThisWave = 0;
+  private lastShopWave = -1;
   private lastWave = 1;
   private prevSnap: RewardSnapshot | null = null;
   private episodeDone = false;
@@ -155,6 +156,7 @@ class HeadlessPokeRogueSession {
       }
       this.battleSteps = 0;
       this.shopPurchasesThisWave = 0;
+      this.lastShopWave = -1;
     } else {
       // Within the same wave: sharp dense HP & KO shaping so optimal damaging/OHKO moves dominate
       const enemyHpDelta = Math.max(0, prev.enemyHpSum - curr.enemyHpSum);
@@ -537,6 +539,10 @@ class HeadlessPokeRogueSession {
           }
           continue;
         }
+        if (wave !== this.lastShopWave) {
+          this.shopPurchasesThisWave = 0;
+          this.lastShopWave = wave;
+        }
         modPhaseAttempts++;
         const pick =
           modPhaseAttempts >= 18
@@ -829,6 +835,7 @@ class HeadlessPokeRogueSession {
     settings.general.battleStyle = BattleStyle.SET;
     settings.general.hideIvScanner = true;
     this.shopPurchasesThisWave = 0;
+    this.lastShopWave = -1;
 
     let eggsPulled = 0;
     if (this.autoGacha || this.metaSnap) {
