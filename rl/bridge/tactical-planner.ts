@@ -448,19 +448,19 @@ export function scoreMoveForLearnset(mon: PlayerPokemon, move: any, existingMove
 
   if (move.category === MoveCategory.STATUS) {
     if (SETUP_MOVES.has(name)) {
-      return 95;
+      return 125;
     }
     if (BOSS_DOT_MOVES.has(name)) {
-      return 90;
+      return 118;
     }
     if (HEAL_MOVES.has(name)) {
-      return 88;
+      return 112;
     }
     if (SLEEP_MOVES.has(name)) {
-      return 85;
+      return 102;
     }
     if (name === "stealth rock" || name === "spikes" || name === "thunder wave" || name === "glare") {
-      return 65;
+      return 68;
     }
     // Growl, Tail Whip, Leer, Sand Attack, etc. are low value
     return 15;

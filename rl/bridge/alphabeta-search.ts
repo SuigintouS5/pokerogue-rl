@@ -39,6 +39,8 @@ interface SimMon {
   maxHp: number;
   types: PokemonType[];
   ability: string;
+  passiveAbility: string;
+  hasAirBalloon: boolean;
   bossSegments: number;
   bossSegmentIndex: number;
   stats: [number, number, number, number, number, number]; // HP, ATK, DEF, SPATK, SPDEF, SPD
@@ -158,33 +160,53 @@ const RECOIL_MOVES = new Set([
   "submission",
 ]);
 
+function hasAbility(mon: SimMon, name: string): boolean {
+  return mon.ability === name || mon.passiveAbility === name;
+}
+
 function abilityTypeMultiplier(moveType: PokemonType, defender: SimMon, baseTypeEff: number): number {
-  const ab = defender.ability;
-  if (!ab) {
-    return baseTypeEff;
-  }
-  if (ab === "wonder guard" && baseTypeEff < 2) {
+  if (hasAbility(defender, "wonder guard") && baseTypeEff < 2) {
     return 0;
   }
-  if (moveType === PokemonType.GROUND && (ab === "levitate" || ab === "earth eater")) {
+  if (
+    moveType === PokemonType.GROUND
+    && (hasAbility(defender, "levitate") || hasAbility(defender, "earth eater") || defender.hasAirBalloon)
+  ) {
     return 0;
   }
-  if (moveType === PokemonType.FIRE && (ab === "flash fire" || ab === "well-baked body")) {
+  if (
+    moveType === PokemonType.FIRE
+    && (hasAbility(defender, "flash fire") || hasAbility(defender, "well-baked body"))
+  ) {
     return 0;
   }
-  if (moveType === PokemonType.WATER && (ab === "water absorb" || ab === "storm drain" || ab === "dry skin")) {
+  if (
+    moveType === PokemonType.WATER
+    && (hasAbility(defender, "water absorb") || hasAbility(defender, "storm drain") || hasAbility(defender, "dry skin"))
+  ) {
     return 0;
   }
-  if (moveType === PokemonType.ELECTRIC && (ab === "volt absorb" || ab === "lightning rod" || ab === "motor drive")) {
+  if (
+    moveType === PokemonType.ELECTRIC
+    && (hasAbility(defender, "volt absorb")
+      || hasAbility(defender, "lightning rod")
+      || hasAbility(defender, "motor drive"))
+  ) {
     return 0;
   }
-  if (moveType === PokemonType.GRASS && ab === "sap sipper") {
+  if (moveType === PokemonType.GRASS && hasAbility(defender, "sap sipper")) {
     return 0;
   }
-  if ((moveType === PokemonType.FIRE || moveType === PokemonType.ICE) && ab === "thick fat") {
+  if ((moveType === PokemonType.FIRE || moveType === PokemonType.ICE) && hasAbility(defender, "thick fat")) {
     return baseTypeEff * 0.5;
   }
-  if (moveType === PokemonType.FIRE && ab === "dry skin") {
+  if (moveType === PokemonType.GHOST && hasAbility(defender, "purifying salt")) {
+    return baseTypeEff * 0.5;
+  }
+  if (moveType === PokemonType.FIRE && hasAbility(defender, "heatproof")) {
+    return baseTypeEff * 0.5;
+  }
+  if (moveType === PokemonType.FIRE && hasAbility(defender, "dry skin")) {
     return baseTypeEff * 1.25;
   }
   return baseTypeEff;
@@ -231,7 +253,7 @@ function weatherTerrainMultiplier(
 }
 
 function isGrounded(mon: SimMon): boolean {
-  return !mon.types.includes(PokemonType.FLYING) && mon.ability !== "levitate";
+  return !mon.types.includes(PokemonType.FLYING) && !hasAbility(mon, "levitate") && !mon.hasAirBalloon;
 }
 
 function stageMult(stage: number): number {
@@ -437,15 +459,19 @@ function snapshotMon(scene: BattleScene, mon: Pokemon, partyIndex: number, check
   }
 
   const ability = String(mon.getAbility?.()?.name ?? "").toLowerCase();
+  const passiveAbility = (mon as any).hasPassive?.()
+    ? String((mon as any).getPassiveAbility?.()?.name ?? "").toLowerCase()
+    : "";
   const bossSegments: number = (mon as any).isBoss?.() ? ((mon as any).bossSegments ?? 2) : 1;
   const bossSegmentIndex: number = (mon as any).isBoss?.() ? ((mon as any).bossSegmentIndex ?? 0) : 0;
 
-  // Read real held items from scene.modifiers (Leftovers, Shell Bell, Type Boosters, Multi Lens, Wide Lens, Reviver Seed)
+  // Read real held items from scene.modifiers (Leftovers, Shell Bell, Type Boosters, Multi Lens, Wide Lens, Air Balloon, Reviver Seed)
   let leftoversStacks = 0;
   let shellBellStacks = 0;
   let multiLensStacks = 0;
   let wideLensStacks = 0;
   let reviverSeed = false;
+  let hasAirBalloon = false;
   const typeBoosts: Record<number, number> = {};
 
   const monId = (mon as any).id;
@@ -469,6 +495,8 @@ function snapshotMon(scene: BattleScene, mon: Pokemon, partyIndex: number, check
         multiLensStacks += stacks;
       } else if (idLower.includes("wide_lens")) {
         wideLensStacks += stacks;
+      } else if (idLower.includes("air_balloon") || idLower.includes("air balloon")) {
+        hasAirBalloon = true;
       } else if (idLower.includes("reviver_seed")) {
         reviverSeed = true;
       }
@@ -483,6 +511,8 @@ function snapshotMon(scene: BattleScene, mon: Pokemon, partyIndex: number, check
     maxHp,
     types: [...(mon.getTypes?.() ?? [])],
     ability,
+    passiveAbility,
+    hasAirBalloon,
     bossSegments,
     bossSegmentIndex,
     stats: [
