@@ -1,4 +1,5 @@
 import type { BattleScene } from "#app/battle-scene";
+import { getTypeDamageMultiplier } from "#data/type";
 import { MoveCategory } from "#enums/move-category";
 import { PokeballType } from "#enums/pokeball";
 import { PokemonType } from "#enums/pokemon-type";
@@ -142,6 +143,91 @@ export function pickBestPartyTargetForItem(
   return bestIdx;
 }
 
+const BIOME_DOMINANT_TYPES: Array<{ keywords: string[]; types: PokemonType[] }> = [
+  { keywords: ["fairy", "tiên"], types: [PokemonType.FAIRY] },
+  { keywords: ["snow", "ice", "tuyết", "băng"], types: [PokemonType.ICE] },
+  { keywords: ["volcano", "núi lửa"], types: [PokemonType.FIRE] },
+  { keywords: ["sea", "ocean", "lake", "beach", "seabed", "biển", "hồ", "bãi"], types: [PokemonType.WATER] },
+  { keywords: ["abyss", "vực"], types: [PokemonType.DARK, PokemonType.GHOST] },
+  { keywords: ["graveyard", "nghĩa địa"], types: [PokemonType.GHOST] },
+  { keywords: ["swamp", "đầm lầy"], types: [PokemonType.POISON, PokemonType.WATER] },
+  { keywords: ["dojo", "võ đường"], types: [PokemonType.FIGHTING] },
+  { keywords: ["factory", "nhà máy"], types: [PokemonType.STEEL] },
+  { keywords: ["power plant", "nhà máy điện"], types: [PokemonType.ELECTRIC] },
+  {
+    keywords: ["forest", "jungle", "meadow", "tall grass", "rừng", "đồng cỏ"],
+    types: [PokemonType.GRASS, PokemonType.BUG],
+  },
+  { keywords: ["desert", "badlands", "sa mạc"], types: [PokemonType.GROUND, PokemonType.ROCK] },
+  { keywords: ["mountain", "cave", "núi", "hang"], types: [PokemonType.ROCK, PokemonType.GROUND] },
+  { keywords: ["temple", "space", "đền", "vũ trụ"], types: [PokemonType.PSYCHIC] },
+  { keywords: ["wasteland", "hoang mạc"], types: [PokemonType.DRAGON] },
+  { keywords: ["slum", "metropolis", "thành phố"], types: [PokemonType.NORMAL, PokemonType.POISON] },
+  { keywords: ["island", "đảo"], types: [PokemonType.WATER, PokemonType.GRASS] },
+];
+
+/**
+ * Pick the safest / most favorable Biome option in `SelectBiomePhase` for our Slot 0 Carry
+ * (favoring biomes whose dominant types are weak to our Carry's moves, avoiding lethal counter biomes).
+ */
+export function pickBestBiomeOptionIndex(scene: BattleScene, options: Array<{ label?: string }>): number {
+  if (options.length <= 1) {
+    return 0;
+  }
+  const party = scene.getPlayerParty?.() ?? [];
+  const carry = party.find(p => p && !p.isFainted()) ?? party[0];
+  if (!carry) {
+    return 0;
+  }
+  const carryTypes = carry.getTypes?.() ?? [];
+  const carryAtkTypes = (carry.getMoveset?.() ?? [])
+    .map(pm => pm?.getMove?.())
+    .filter(mv => mv && mv.category !== MoveCategory.STATUS && (mv.power ?? 0) > 0)
+    .map(mv => mv.type as PokemonType);
+
+  let bestIdx = 0;
+  let bestScore = Number.NEGATIVE_INFINITY;
+
+  for (let i = 0; i < options.length; i++) {
+    const label = String(options[i]?.label ?? "").toLowerCase();
+    const matched = BIOME_DOMINANT_TYPES.find(b => b.keywords.some(kw => label.includes(kw)));
+    let score = 0;
+    if (matched) {
+      for (const bType of matched.types) {
+        // Defensive risk: avoid biomes whose dominant type hits our Carry super-effectively!
+        let incomingMult = 1;
+        for (const ct of carryTypes) {
+          incomingMult *= getTypeDamageMultiplier(bType, ct);
+        }
+        if (incomingMult >= 4) {
+          score -= 90;
+        } else if (incomingMult >= 2) {
+          score -= 45;
+        } else if (incomingMult <= 0.5) {
+          score += 20;
+        }
+
+        // Offensive reward: favor biomes where our Carry's moves hit super-effectively!
+        let bestOutMult = 0;
+        for (const at of carryAtkTypes) {
+          bestOutMult = Math.max(bestOutMult, getTypeDamageMultiplier(at, bType));
+        }
+        if (bestOutMult >= 2) {
+          score += 35;
+        } else if (bestOutMult <= 0.5) {
+          score -= 25;
+        }
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+
+  return bestIdx;
+}
+
 function hasLowPpOnCarry(aliveMons: PlayerPokemon[]): boolean {
   for (const mon of aliveMons.slice(0, 2)) {
     for (const pm of mon.getMoveset?.() ?? []) {
@@ -183,6 +269,7 @@ function scoreRewardItem(
   minHpRatio: number,
   upcomingMajorFight: boolean,
   totalBalls: number,
+  partyCount: number,
   wave: number,
   lowPpNeeded: boolean,
 ): number {
@@ -196,24 +283,38 @@ function scoreRewardItem(
   const tier: number = typeof type.tier === "number" ? type.tier : 0;
   const pokeballType: PokeballType | undefined = type.pokeballType;
   const isVoucher = type.voucherType !== undefined || text.includes("voucher");
+  const hasEnoughBalls = totalBalls >= 12 || (partyCount >= 6 && totalBalls >= 8);
 
   // Strong rarity priority: Common=0, Great=25, Ultra=50, Rogue=75, Master=100
   let score = tier * 25;
 
   // Egg Vouchers are permanent account progression (feeds Auto-Gacha!)
   if (isVoucher) {
-    score += 55;
+    score += 70;
   }
 
-  // Direct language-independent Pokeball checks
+  // Direct language-independent Pokeball checks (avoid hoarding Rogue/Ultra Balls over Carry power spikes!)
   if (pokeballType === PokeballType.MASTER_BALL || text.includes("master_ball") || text.includes("master ball")) {
-    score += 60;
+    score += 85;
   } else if (pokeballType === PokeballType.ROGUE_BALL || text.includes("rogue_ball") || text.includes("rogue ball")) {
-    score += 25;
+    score += hasEnoughBalls ? -40 : 12;
   } else if (pokeballType === PokeballType.ULTRA_BALL || text.includes("ultra_ball") || text.includes("ultra ball")) {
-    score += totalBalls < 10 ? 18 : 8;
+    score += hasEnoughBalls ? -30 : totalBalls < 8 ? 14 : 0;
   } else if (pokeballType === PokeballType.GREAT_BALL || pokeballType === PokeballType.POKEBALL) {
-    score += totalBalls < 5 ? 12 : 2;
+    score += hasEnoughBalls ? -20 : totalBalls < 5 ? 12 : 0;
+  }
+
+  // Mega Evolution / Gigantamax / Form Change / Evolution Items (huge Wave 100-200 power spikes!)
+  if (
+    text.includes("mega_bracelet")
+    || text.includes("dynamax_band")
+    || text.includes("tera_orb")
+    || text.includes("mega_stone")
+    || text.includes("max_mushroom")
+    || text.includes("form_change")
+    || text.includes("evolution_item")
+  ) {
+    score += 65;
   }
 
   // S-tier permanent progression / carry multipliers
@@ -226,9 +327,6 @@ function scoreRewardItem(
     || text.includes("amulet coin")
     || text.includes("golden_punch")
     || text.includes("golden punch")
-    || text.includes("mega_bracelet")
-    || text.includes("dynamax_band")
-    || text.includes("tera_orb")
     || text.includes("multi_lens")
     || text.includes("multi lens")
     || text.includes("shiny_charm")
@@ -249,17 +347,17 @@ function scoreRewardItem(
     || text.includes("relic_gold")
     || text.includes("big_nugget")
   ) {
-    score += 35;
+    score += 58;
   }
 
-  // Level-up candies
+  // Level-up candies (critical to stay at Level Cap for Wave 60-200!)
   if (text.includes("rarer_candy") || text.includes("rarer candy")) {
-    score += 32;
+    score += 52;
   } else if (text.includes("rare_candy") || text.includes("rare candy")) {
-    score += 22;
+    score += 42;
   }
 
-  // Vitamins & permanent held damage/stat items
+  // Vitamins & permanent held damage/stat items (stacking Type Boosters & Vitamins carries Wave 100-200!)
   if (
     text.includes("base_stat_booster")
     || text.includes("attack_type_booster")
@@ -273,7 +371,7 @@ function scoreRewardItem(
     || text.includes("wide_lens")
     || text.includes("quick_claw")
   ) {
-    score += 14;
+    score += 32;
   }
 
   // Situational healing / revive (strongly prioritize survival when Carry or team is low HP, especially before Rival/Boss!)
@@ -464,6 +562,7 @@ export function pickSmartShopAction(
       minHpRatio,
       upcomingMajorFight,
       totalBalls,
+      party.length,
       wave,
       lowPpNeeded,
     );

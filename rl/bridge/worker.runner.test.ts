@@ -29,7 +29,12 @@ import {
   snapshotMetaProgression,
 } from "./auto-gacha";
 import { ACTION_COUNT, ACTION_RANGES, type RlRequest, type RlResetRequest, type RlStepResponse } from "./protocol";
-import { pickBestPartyTargetForItem, pickSmartShopAction, pickWeakestPartySlotToRelease } from "./smart-shop";
+import {
+  pickBestBiomeOptionIndex,
+  pickBestPartyTargetForItem,
+  pickSmartShopAction,
+  pickWeakestPartySlotToRelease,
+} from "./smart-shop";
 import { type DecisionContext, encodeState } from "./state-encoder";
 import { planOptimalAction } from "./tactical-planner";
 
@@ -251,6 +256,20 @@ class HeadlessPokeRogueSession {
     if (mode === UiMode.TARGET_SELECT || phaseName === "SelectTargetPhase") {
       ui.processInput(Button.ACTION);
       return true;
+    }
+
+    // Smart Biome Routing when Map opens SelectBiomePhase OPTION_SELECT
+    if (phaseName === "SelectBiomePhase" && mode === UiMode.OPTION_SELECT) {
+      const optHandler = ui.handlers[UiMode.OPTION_SELECT] as any;
+      const options = optHandler?.config?.options as Array<{ label?: string; handler?: () => boolean }> | undefined;
+      if (Array.isArray(options) && options.length > 0) {
+        const bestBiomeIdx = pickBestBiomeOptionIndex(scene, options);
+        const chosen = options[bestBiomeIdx];
+        if (typeof chosen?.handler === "function") {
+          chosen.handler();
+          return true;
+        }
+      }
     }
 
     // Mystery encounter / option select / biome select -> pick safe option 0

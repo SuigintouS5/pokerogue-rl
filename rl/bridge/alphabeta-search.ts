@@ -506,6 +506,17 @@ function applyMoveEffect(
     if (attacker.shellBellStacks > 0 && actualDealt > 0 && attacker.hp > 0) {
       attacker.hp = Math.min(attacker.maxHp, attacker.hp + actualDealt * 0.125 * attacker.shellBellStacks);
     }
+    // Damaging tempo-boosting moves (huge for sweeping Gyms/Rivals/Wave 200!)
+    if (attacker.hp > 0 && actualDealt > 0) {
+      const n = move.lowerName;
+      if (n === "torch song") {
+        attacker.stages[Stat.SPATK] = clampStage(attacker.stages[Stat.SPATK] + 1);
+      } else if (n === "power-up punch") {
+        attacker.stages[Stat.ATK] = clampStage(attacker.stages[Stat.ATK] + 1);
+      } else if (n === "flame charge" || n === "trailblaze" || n === "aqua step" || n === "rapid spin") {
+        attacker.stages[Stat.SPD] = clampStage(attacker.stages[Stat.SPD] + 1);
+      }
+    }
     if (defender.hp <= 0 && defender.reviverSeed) {
       defender.reviverSeed = false;
       defender.hp = defender.maxHp * 0.5;
@@ -766,11 +777,16 @@ function evaluateState(state: SimState): number {
   }
 
   const pActive = state.playerParty[state.pActive];
+  // Scale setup value by remaining enemy party size: setting up +1/+2 on Gym/Rival/E4 Lead #1 sweeps the rest!
+  const sweepMult = eAlive >= 4 ? 3.0 : eAlive === 3 ? 2.1 : eAlive === 2 ? 1.35 : 0.85;
   const setupBonus =
-    pActive && pActive.hp / pActive.maxHp > 0.45
-      ? Math.max(0, pActive.stages[Stat.ATK]) * 25
-        + Math.max(0, pActive.stages[Stat.SPATK]) * 25
-        + Math.max(0, pActive.stages[Stat.SPD]) * 20
+    pActive && pActive.hp / pActive.maxHp > 0.55
+      ? (Math.min(3, Math.max(0, pActive.stages[Stat.ATK])) * 32
+          + Math.min(3, Math.max(0, pActive.stages[Stat.SPATK])) * 32
+          + Math.min(2, Math.max(0, pActive.stages[Stat.SPD])) * 28
+          + Math.min(2, Math.max(0, pActive.stages[Stat.DEF])) * 14
+          + Math.min(2, Math.max(0, pActive.stages[Stat.SPDEF])) * 14)
+        * sweepMult
       : 0;
 
   // Strongly value killing enemies (-eAlive*520, -eHpSum*520) and tempo (-turns*40)

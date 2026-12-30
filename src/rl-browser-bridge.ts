@@ -16,6 +16,7 @@ import {
 } from "../rl/bridge/auto-gacha";
 import { ACTION_RANGES, type RlInferenceResponse } from "../rl/bridge/protocol";
 import {
+  pickBestBiomeOptionIndex,
   pickBestPartyTargetForItem,
   pickSmartShopAction,
   pickWeakestPartySlotToRelease,
@@ -361,6 +362,19 @@ export function installRlBrowserBridge(): void {
       if (uiMode === UiMode.MESSAGE) {
         scene.ui?.processInput(Button.ACTION);
         return;
+      }
+    }
+
+    if (phaseName === "SelectBiomePhase" && uiMode === UiMode.OPTION_SELECT) {
+      const optHandler = scene.ui.handlers[UiMode.OPTION_SELECT] as any;
+      const options = optHandler?.config?.options as Array<{ label?: string; handler?: () => boolean }> | undefined;
+      if (Array.isArray(options) && options.length > 0) {
+        const bestBiomeIdx = pickBestBiomeOptionIndex(scene, options);
+        const chosen = options[bestBiomeIdx];
+        if (typeof chosen?.handler === "function") {
+          chosen.handler();
+          return;
+        }
       }
     }
 

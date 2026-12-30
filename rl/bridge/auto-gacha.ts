@@ -784,16 +784,44 @@ export function buildStartersFromUnlockedPool(
     const isUtility = bestAbName === "pickup" || bestAbName === "honey gather";
     const hasPokerus = Boolean((gd as any)?.isSpeciesPokerus?.(speciesId));
 
+    const hasSetupOrSpreadEggMove = unlockedEggMoves.some(mid => {
+      const n = String(allMoves[mid]?.name ?? "").toLowerCase();
+      return (
+        n === "quiver dance"
+        || n === "dragon dance"
+        || n === "swords dance"
+        || n === "nasty plot"
+        || n === "calm mind"
+        || n === "shell smash"
+        || n === "victory dance"
+        || n === "torch song"
+        || n === "shift gear"
+        || n === "tail glow"
+        || n === "core enforcer"
+        || n === "astral barrage"
+        || n === "make it rain"
+        || n === "eruption"
+        || n === "water spout"
+        || n === "origin pulse"
+        || n === "precipice blades"
+        || n === "diamond storm"
+        || n === "glaciate"
+        || n === "bleakwind storm"
+        || n === "springtide storm"
+      );
+    });
+
     const carryScore =
-      baseCost * 14
-      + (species.baseTotal ?? 300) * 0.08
-      + (hasPassive ? 24 : 0)
-      + unlockedEggMoves.length * 14
+      baseCost * 16
+      + (species.baseTotal ?? 300) * 0.16
+      + (hasPassive ? 32 : 0)
+      + unlockedEggMoves.length * 16
+      + (hasSetupOrSpreadEggMove ? 24 : 0)
       + vr * 6
       + abilityBonus
-      + (avgIv / 31) * 10
+      + (avgIv / 31) * 12
       + shinyLuck * 5
-      + Math.random() * 6;
+      + Math.random() * 2.0;
 
     candidates.push({
       speciesId,
