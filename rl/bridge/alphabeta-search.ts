@@ -873,6 +873,9 @@ function applyMoveEffect(
   const n = move.lowerName;
   if (n === "king's shield" && hasAbility(attacker, "stance change")) {
     attacker.isBladeForme = false;
+  } else if (n === "rest") {
+    attacker.hp = attacker.maxHp;
+    attacker.status = StatusEffect.SLEEP;
   } else if (HEAL_MOVES.has(n)) {
     attacker.hp = Math.min(attacker.maxHp, attacker.hp + attacker.maxHp * 0.5);
   } else if (n === "swords dance") {
@@ -1209,7 +1212,7 @@ function evaluateState(state: SimState): number {
       : 0;
 
   const bossDotBonus =
-    eActive && eActive.hp > 0 && eActive.bossSegments > 1
+    eActive && eActive.hp > 0 && eActive.bossSegments > 1 && eActive.hp / eActive.maxHp > 0.45
       ? (eActive.seeded ? 360 : 0)
         + (eActive.status === StatusEffect.BURN || eActive.status === StatusEffect.TOXIC ? 220 : 0)
         + (eActive.status === StatusEffect.SLEEP ? 180 : 0)

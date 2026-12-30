@@ -33,7 +33,6 @@ const HEAL_MOVES = new Set([
   "soft-boiled",
   "milk drink",
   "shore up",
-  "rest",
   "strength sap",
   "wish",
 ]);
@@ -500,6 +499,13 @@ function evaluateMonMatchup(mon: PlayerPokemon, enemies: EnemyPokemon[], include
 
     const goesFirst =
       (mv.priority ?? 0) > 0 || (mySpeed >= primaryThreat.enemySpeed && !primaryThreat.enemyHasPriority);
+    // If enemy outspeeds AND OHKOs us before we can even move, we deal 0 damage — never feed our Carry in SwitchPhase!
+    if (!goesFirst && totalEnemyThreat >= 0.95) {
+      if (bestOffenseScore < -450) {
+        bestOffenseScore = -450;
+      }
+      continue;
+    }
     const turnsToKo = Math.min(8, Math.ceil(1.0 / Math.max(0.05, est.ratioCurrentHp * est.acc)));
     const hitsTaken = Math.max(0, turnsToKo - (goesFirst ? 1 : 0)) + (includeSwitchInHit ? 1 : 0);
     const hpLost = hitsTaken * totalEnemyThreat;
