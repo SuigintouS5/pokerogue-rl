@@ -4,8 +4,11 @@ import { MoveCategory } from "#enums/move-category";
 import { PokeballType } from "#enums/pokeball";
 import { PokemonType } from "#enums/pokemon-type";
 import { Stat } from "#enums/stat";
+import { UiMode } from "#enums/ui-mode";
 import type { PlayerPokemon } from "#field/pokemon";
 import { getPlayerShopModifierTypeOptionsForWave, type ModifierTypeOption } from "#modifiers/modifier-type";
+import { SHOP_OPTIONS_ROW_LIMIT } from "#ui/modifier-select-ui-handler";
+import { executeAction } from "./action-executor";
 import { ACTION_RANGES } from "./protocol";
 
 const MID_BOSS_X_WAVES = new Set([114, 144, 164]);
@@ -21,6 +24,28 @@ const BOSS_COUNTER_TYPES = new Set<PokemonType>([
 export interface SmartShopDecision {
   action: number;
   label: string;
+  /** Exact index in `shopOpts` (supports all 0..13 shop items including Revive, Max Revive & Sacred Ash!) */
+  shopIndex?: number;
+}
+
+/**
+ * Execute a `SmartShopDecision`, supporting ALL 0..13 shop slots (Row 3 = 0..6, Row 2 = 7..13)
+ * so Revive, Max Revive, and Sacred Ash at indices >= 6 are ALWAYS purchasable!
+ */
+export function executeSmartShopDecision(scene: BattleScene, decision: SmartShopDecision): void {
+  if (decision.shopIndex !== undefined) {
+    const handler = scene.ui?.handlers?.[UiMode.MODIFIER_SELECT] as any;
+    const callback: ((rowCursor: number, cursor: number) => boolean) | undefined =
+      handler?.onActionInput ?? handler?.modifierSelectCallback;
+    if (callback) {
+      const idx = decision.shopIndex;
+      const rowCursor = idx < SHOP_OPTIONS_ROW_LIMIT ? 3 : 2;
+      const cursor = idx < SHOP_OPTIONS_ROW_LIMIT ? idx : idx - SHOP_OPTIONS_ROW_LIMIT;
+      callback(rowCursor, cursor);
+      return;
+    }
+  }
+  executeAction(scene, decision.action);
 }
 
 /**
@@ -486,12 +511,13 @@ export function pickSmartShopAction(
   const lowPpNeeded = hasLowPpOnCarry(aliveMons);
 
   // 1 & 2. Buy Revive, Heal, PP Restore, or Pre-Boss X-Items from Shop if needed and affordable
+  // Scan ALL shopOpts (0..shopOpts.length-1) so Revive, Max Revive, and Sacred Ash at slots 6+ are NEVER missed!
   if (shopPurchasesThisWave < effectiveMaxPurchases) {
     if (anyFainted) {
       // Prefer Sacred Ash (revives ALL fainted mons at once) or Max Revive when affordable
       let bestRevIdx = -1;
       let bestRevScore = -1;
-      for (let i = 0; i < Math.min(6, shopOpts.length); i++) {
+      for (let i = 0; i < shopOpts.length; i++) {
         const opt = shopOpts[i];
         const text = `${String(opt?.type?.name ?? "")} ${String((opt?.type as any)?.id ?? "")}`.toLowerCase();
         if (
@@ -509,17 +535,18 @@ export function pickSmartShopAction(
       if (bestRevIdx >= 0) {
         const opt = shopOpts[bestRevIdx];
         return {
-          action: ACTION_RANGES.SHOP_START + bestRevIdx,
+          action: ACTION_RANGES.SHOP_START + Math.min(5, bestRevIdx),
+          shopIndex: bestRevIdx,
           label: `Smart Shop: Mua ${opt.type.name} (${opt.cost}₽)`,
         };
       }
     }
 
     if (anyLowHp) {
-      // Pick the best affordable healing potion (prefer stronger potion if affordable)
+      // Pick the best affordable healing potion (prefer stronger potion / Full Restore if affordable)
       let bestShopIdx = -1;
       let bestHealCost = -1;
-      for (let i = 0; i < Math.min(6, shopOpts.length); i++) {
+      for (let i = 0; i < shopOpts.length; i++) {
         const opt = shopOpts[i];
         const text = `${String(opt?.type?.name ?? "")} ${String((opt?.type as any)?.id ?? "")}`.toLowerCase();
         const isHeal =
@@ -533,14 +560,15 @@ export function pickSmartShopAction(
       if (bestShopIdx >= 0) {
         const opt = shopOpts[bestShopIdx];
         return {
-          action: ACTION_RANGES.SHOP_START + bestShopIdx,
+          action: ACTION_RANGES.SHOP_START + Math.min(5, bestShopIdx),
+          shopIndex: bestShopIdx,
           label: `Smart Shop: Mua ${opt.type.name} (${opt.cost}₽)`,
         };
       }
     }
 
     if (lowPpNeeded) {
-      for (let i = 0; i < Math.min(6, shopOpts.length); i++) {
+      for (let i = 0; i < shopOpts.length; i++) {
         const opt = shopOpts[i];
         const text = `${String(opt?.type?.name ?? "")} ${String((opt?.type as any)?.id ?? "")}`.toLowerCase();
         if (
@@ -549,7 +577,8 @@ export function pickSmartShopAction(
           && (text.includes("ether") || text.includes("elixir"))
         ) {
           return {
-            action: ACTION_RANGES.SHOP_START + i,
+            action: ACTION_RANGES.SHOP_START + Math.min(5, i),
+            shopIndex: i,
             label: `Smart Shop: Mua ${opt.type.name} [PP] (${opt.cost}₽)`,
           };
         }
@@ -557,12 +586,13 @@ export function pickSmartShopAction(
     }
 
     if (PRE_BOSS_X_WAVES.has(wave)) {
-      for (let i = 0; i < Math.min(6, shopOpts.length); i++) {
+      for (let i = 0; i < shopOpts.length; i++) {
         const opt = shopOpts[i];
         const text = `${String(opt?.type?.name ?? "")} ${String((opt?.type as any)?.id ?? "")}`.toLowerCase();
         if (opt?.type && money >= (opt.cost ?? Number.POSITIVE_INFINITY) * 1.2 && isCombatXItem(text)) {
           return {
-            action: ACTION_RANGES.SHOP_START + i,
+            action: ACTION_RANGES.SHOP_START + Math.min(5, i),
+            shopIndex: i,
             label: `Smart Shop: Mua ${opt.type.name} [Boss Prep] (${opt.cost}₽)`,
           };
         }

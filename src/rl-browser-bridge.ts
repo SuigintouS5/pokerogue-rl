@@ -16,6 +16,7 @@ import {
 } from "../rl/bridge/auto-gacha";
 import { ACTION_RANGES, type RlInferenceResponse } from "../rl/bridge/protocol";
 import {
+  executeSmartShopDecision,
   pickBestBiomeOptionIndex,
   pickBestPartyTargetForItem,
   pickSmartShopAction,
@@ -324,13 +325,16 @@ export function installRlBrowserBridge(): void {
         lastDecisionKey = key;
         const rewardOptions = (phase as any).typeOptions ?? [];
         const pick = pickSmartShopAction(scene, rewardOptions, shopPurchasesThisWave, 2);
-        if (pick.action >= ACTION_RANGES.SHOP_START && pick.action < ACTION_RANGES.REROLL) {
+        if (
+          pick.shopIndex !== undefined
+          || (pick.action >= ACTION_RANGES.SHOP_START && pick.action < ACTION_RANGES.REROLL)
+        ) {
           shopPurchasesThisWave++;
         }
         metaEl.textContent = `Wave: ${wave} | ${pick.label}`;
         setTimeout(() => {
           if (!paused && globalScene) {
-            executeAction(globalScene, pick.action);
+            executeSmartShopDecision(globalScene, pick);
             lastDecisionKey = "";
           }
         }, delayMs);

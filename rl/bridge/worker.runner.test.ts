@@ -30,6 +30,7 @@ import {
 } from "./auto-gacha";
 import { ACTION_COUNT, ACTION_RANGES, type RlRequest, type RlResetRequest, type RlStepResponse } from "./protocol";
 import {
+  executeSmartShopDecision,
   pickBestBiomeOptionIndex,
   pickBestPartyTargetForItem,
   pickSmartShopAction,
@@ -547,11 +548,14 @@ class HeadlessPokeRogueSession {
                 label: "Fallback reward",
               }
             : pickSmartShopAction(scene, rewardOptions, this.shopPurchasesThisWave, 2);
-        if (pick.action >= ACTION_RANGES.SHOP_START && pick.action < ACTION_RANGES.REROLL) {
+        if (
+          pick.shopIndex !== undefined
+          || (pick.action >= ACTION_RANGES.SHOP_START && pick.action < ACTION_RANGES.REROLL)
+        ) {
           this.shopPurchasesThisWave++;
         }
         try {
-          executeAction(scene, pick.action);
+          executeSmartShopDecision(scene, pick);
         } catch {
           activePhase.end();
         }

@@ -887,9 +887,10 @@ export function buildStartersFromUnlockedPool(
       }
 
       let score = c.carryScore * 0.55;
-      // Slot 1: strongly favor a high-BST Co-Carry (baseCost >= 4 or baseTotal >= 500) to share the Boss 115-200 load!
-      if (chosen.length === 1 && (c.baseCost >= 4 || (c.species?.baseTotal ?? 300) >= 500)) {
-        score += 45;
+      // Slot 1 & Slot 2: strongly favor high-tier Co-Carries (baseCost >= 4, e.g. Aegislash / Legendaries / Pseudo-Legendaries)
+      // instead of stacking 5 weak 1-cost shiny supports!
+      if (chosen.length <= 2 && c.baseCost >= 4) {
+        score += 65;
       }
       if (c.hasPokerus && !teamHasPokerus) {
         // Scale PokéRus bonus inversely with starter cost so cheap 1-3 cost carriers are valued
@@ -900,8 +901,8 @@ export function buildStartersFromUnlockedPool(
         score += 38;
       }
       if (c.shinyLuck > 0) {
-        // Cheap high-tier Shinies give huge Luck per starter cost!
-        score += c.shinyLuck * (26 / Math.max(1, c.cost));
+        // Moderate shiny luck bonus so 1-cost shinies don't crowd out real 600-BST late-game Carries!
+        score += c.shinyLuck * (14 / Math.max(1, c.cost));
       }
 
       // Type diversity + Wave 195 Rayquaza / Wave 200 Eternatus counter coverage
