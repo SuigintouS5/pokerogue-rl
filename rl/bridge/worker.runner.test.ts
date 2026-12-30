@@ -254,7 +254,7 @@ class HeadlessPokeRogueSession {
       if (mode === UiMode.OPTION_SELECT || mode === UiMode.CONFIRM) {
         const party = scene.getPlayerParty?.() ?? [];
         ui.processInput(party.length >= 6 ? Button.ACTION : Button.CANCEL);
-        return true;
+        return false;
       }
     }
 
