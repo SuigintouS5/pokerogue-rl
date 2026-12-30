@@ -1,7 +1,9 @@
 import { globalScene } from "#app/global-scene";
 import { Button } from "#enums/buttons";
+import { PartyUiMode } from "#enums/party-ui-mode";
 import { UiMode } from "#enums/ui-mode";
 import { getPlayerShopModifierTypeOptionsForWave } from "#modifiers/modifier-type";
+import { PartyOption } from "#ui/party-ui-handler";
 import { executeAction } from "../rl/bridge/action-executor";
 import {
   countMetaStats,
@@ -294,7 +296,31 @@ export function installRlBrowserBridge(): void {
       if (bestIdx >= 0 && typeof partyHandler?.selectCallback === "function") {
         const cb = partyHandler.selectCallback;
         partyHandler.selectCallback = null;
-        cb(bestIdx, 0);
+        const partyUiMode = partyHandler?.partyUiMode;
+        let opt = PartyOption.APPLY;
+        if (partyUiMode === PartyUiMode.TM_MODIFIER) {
+          opt = PartyOption.TEACH;
+        } else if (partyUiMode === PartyUiMode.MOVE_MODIFIER || partyUiMode === PartyUiMode.REMEMBER_MOVE_MODIFIER) {
+          const moveFilter = partyHandler?.moveSelectFilter;
+          const moves = party[bestIdx]?.getMoveset?.() ?? [];
+          let moveIdx = 0;
+          for (let m = 0; m < moves.length; m++) {
+            if (typeof moveFilter !== "function" || moveFilter(moves[m]) === null) {
+              moveIdx = m;
+              break;
+            }
+          }
+          opt = PartyOption.MOVE_1 + moveIdx;
+        } else if (party[bestIdx]?.isFainted?.()) {
+          opt = PartyOption.REVIVE;
+        }
+        cb(bestIdx, opt);
+        return;
+      }
+      if (typeof partyHandler?.selectCallback === "function") {
+        const cb = partyHandler.selectCallback;
+        partyHandler.selectCallback = null;
+        cb(6, PartyOption.CANCEL);
         return;
       }
     }
@@ -335,7 +361,7 @@ export function installRlBrowserBridge(): void {
         if (typeof partyHandler?.selectCallback === "function") {
           const cb = partyHandler.selectCallback;
           partyHandler.selectCallback = null;
-          cb(releaseIdx, 0);
+          cb(releaseIdx, PartyOption.RELEASE);
           return;
         }
       }

@@ -11,6 +11,7 @@ import { getPlayerShopModifierTypeOptionsForWave } from "#modifiers/modifier-typ
 import { SelectStarterPhase } from "#phases/select-starter-phase";
 import { GameManager } from "#test/framework/game-manager";
 import { PromptHandler } from "#test/helpers/prompt-handler";
+import { PartyOption } from "#ui/party-ui-handler";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -213,7 +214,30 @@ class HeadlessPokeRogueSession {
       if (bestIdx >= 0 && typeof partyHandler?.selectCallback === "function") {
         const cb = partyHandler.selectCallback;
         partyHandler.selectCallback = null;
-        cb(bestIdx, 0);
+        let opt = PartyOption.APPLY;
+        if (partyUiMode === PartyUiMode.TM_MODIFIER) {
+          opt = PartyOption.TEACH;
+        } else if (partyUiMode === PartyUiMode.MOVE_MODIFIER || partyUiMode === PartyUiMode.REMEMBER_MOVE_MODIFIER) {
+          const moveFilter = partyHandler?.moveSelectFilter;
+          const moves = party[bestIdx]?.getMoveset?.() ?? [];
+          let moveIdx = 0;
+          for (let m = 0; m < moves.length; m++) {
+            if (typeof moveFilter !== "function" || moveFilter(moves[m]) === null) {
+              moveIdx = m;
+              break;
+            }
+          }
+          opt = PartyOption.MOVE_1 + moveIdx;
+        } else if (party[bestIdx]?.isFainted?.()) {
+          opt = PartyOption.REVIVE;
+        }
+        cb(bestIdx, opt);
+        return true;
+      }
+      if (typeof partyHandler?.selectCallback === "function") {
+        const cb = partyHandler.selectCallback;
+        partyHandler.selectCallback = null;
+        cb(6, PartyOption.CANCEL);
         return true;
       }
       if (partyUiMode !== PartyUiMode.FAINT_SWITCH) {
@@ -231,7 +255,7 @@ class HeadlessPokeRogueSession {
         if (typeof partyHandler?.selectCallback === "function") {
           const cb = partyHandler.selectCallback;
           partyHandler.selectCallback = null;
-          cb(releaseIdx, 0);
+          cb(releaseIdx, PartyOption.RELEASE);
           return true;
         }
       }
