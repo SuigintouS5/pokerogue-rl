@@ -7,7 +7,7 @@ import type { PlayerPokemon } from "#field/pokemon";
 import { getPlayerShopModifierTypeOptionsForWave, type ModifierTypeOption } from "#modifiers/modifier-type";
 import { ACTION_RANGES } from "./protocol";
 
-const PRE_BOSS_X_WAVES = new Set([94, 144, 189, 194, 199]);
+const PRE_BOSS_X_WAVES = new Set([94, 99, 114, 144, 164, 189, 194, 199]);
 const BOSS_COUNTER_TYPES = new Set<PokemonType>([
   PokemonType.FAIRY,
   PokemonType.STEEL,
@@ -285,17 +285,19 @@ export function pickSmartShopAction(
         )
       : 0;
   const wave = battle?.waveIndex ?? 1;
-  const upcomingMajorFight = new Set([
-    7, 9, 19, 24, 29, 39, 49, 54, 94, 144, 179, 181, 183, 185, 187, 189, 194, 199,
-  ]).has(wave);
+  // Cover EVERY Gym/Boss wave (10, 20, ..., 200), EVERY Rival (8, 25, 55, 95, 145, 195),
+  // EVERY Evil Team Boss (115, 165), and EVERY Elite Four / Champion (182, 184, 186, 188, 190)!
+  const upcomingMajorFight =
+    wave % 10 === 9 || new Set([7, 24, 54, 94, 114, 144, 164, 181, 183, 185, 187, 194]).has(wave);
+  const effectiveMaxPurchases = upcomingMajorFight ? Math.max(maxShopPurchasesPerWave, 3) : maxShopPurchasesPerWave;
   const healThreshold = upcomingMajorFight ? 0.85 : 0.6;
-  const leadThreshold = upcomingMajorFight ? 0.9 : 0.7;
+  const leadThreshold = upcomingMajorFight ? 0.92 : 0.7;
   const anyLowHp =
     aliveMons.some(p => p.hp / Math.max(1, p.getMaxHp?.() ?? 1) < healThreshold) || leadHpRatio < leadThreshold;
   const lowPpNeeded = hasLowPpOnCarry(aliveMons);
 
   // 1 & 2. Buy Revive, Heal, PP Restore, or Pre-Boss X-Items from Shop if needed and affordable
-  if (shopPurchasesThisWave < maxShopPurchasesPerWave) {
+  if (shopPurchasesThisWave < effectiveMaxPurchases) {
     if (anyFainted) {
       for (let i = 0; i < Math.min(6, shopOpts.length); i++) {
         const opt = shopOpts[i];

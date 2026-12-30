@@ -774,13 +774,27 @@ function getOrderedPlayerActions(
       if (i === state.pActive || state.playerParty[i].hp <= 0) {
         continue;
       }
-      // Avoid switching into a critically injured mon (<35% HP) that would just get KO'd on switch-in
-      if (state.playerParty[i].hp / state.playerParty[i].maxHp < 0.35) {
+      const bench = state.playerParty[i];
+      // Avoid switching into a critically injured mon (<35% HP)
+      if (bench.hp / bench.maxHp < 0.35) {
+        continue;
+      }
+      // Never voluntarily switch into a bench mon that gets OHKO'd on switch-in for 0 damage!
+      let worstSwitchInDmg = 0;
+      for (const emv of eMon.moves) {
+        if (emv.power > 0) {
+          const d = calcDamage(eMon, emv, bench, state.weather, state.terrain);
+          if (d > worstSwitchInDmg) {
+            worstSwitchInDmg = d;
+          }
+        }
+      }
+      if (worstSwitchInDmg >= bench.hp * 0.95) {
         continue;
       }
       actions.push({
         action: ACTION_RANGES.SWITCH_START + i,
-        label: `Đổi → ${state.playerParty[i].name}`,
+        label: `Đổi → ${bench.name}`,
         hint: 10,
       });
     }
