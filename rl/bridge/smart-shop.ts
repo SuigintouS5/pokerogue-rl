@@ -108,6 +108,9 @@ function scoreRewardItem(
   opt: ModifierTypeOption,
   anyFainted: boolean,
   avgHpRatio: number,
+  leadHpRatio: number,
+  minHpRatio: number,
+  upcomingMajorFight: boolean,
   totalBalls: number,
   wave: number,
   lowPpNeeded: boolean,
@@ -202,13 +205,26 @@ function scoreRewardItem(
     score += 14;
   }
 
-  // Situational healing / revive (only beat higher-tier rewards when truly needed)
+  // Situational healing / revive (strongly prioritize survival when Carry or team is low HP, especially before Rival/Boss!)
   if (text.includes("sacred_ash") || text.includes("revive")) {
-    score += anyFainted ? 32 : -15;
-  } else if (text.includes("full_restore") || text.includes("potion") || text.includes("heal")) {
-    score += avgHpRatio < 0.65 ? 20 : -10;
+    score += anyFainted ? 90 : -15;
+  } else if (
+    text.includes("full_restore")
+    || text.includes("full restore")
+    || text.includes("potion")
+    || text.includes("heal")
+  ) {
+    const criticalHeal = leadHpRatio < 0.5 || minHpRatio < 0.35 || (upcomingMajorFight && leadHpRatio < 0.8);
+    const moderateHeal = avgHpRatio < 0.65 || leadHpRatio < 0.7 || (upcomingMajorFight && avgHpRatio < 0.85);
+    if (criticalHeal) {
+      score += 75;
+    } else if (moderateHeal) {
+      score += 48;
+    } else {
+      score -= 10;
+    }
   } else if (text.includes("elixir") || text.includes("ether")) {
-    score += lowPpNeeded ? 32 : 3;
+    score += lowPpNeeded ? 55 : 3;
   }
 
   // X-Items are massive force multipliers right before Rival 145, Mega Rayquaza 195, and Eternatus 200!
@@ -261,6 +277,13 @@ export function pickSmartShopAction(
       : 0;
   const lead = aliveMons[0];
   const leadHpRatio = lead ? Math.max(0, lead.hp) / Math.max(1, lead.getMaxHp?.() ?? 1) : 0;
+  const minHpRatio =
+    aliveMons.length > 0
+      ? aliveMons.reduce(
+          (mn, p) => Math.min(mn, Math.max(0, p.hp) / Math.max(1, p.getMaxHp?.() ?? p.stats?.[Stat.HP] ?? 1)),
+          1,
+        )
+      : 0;
   const wave = battle?.waveIndex ?? 1;
   const upcomingMajorFight = new Set([
     7, 9, 19, 24, 29, 39, 49, 54, 94, 144, 179, 181, 183, 185, 187, 189, 194, 199,
@@ -360,7 +383,17 @@ export function pickSmartShopAction(
     if (!opt?.type) {
       continue;
     }
-    const score = scoreRewardItem(opt, anyFainted, avgHpRatio, totalBalls, wave, lowPpNeeded);
+    const score = scoreRewardItem(
+      opt,
+      anyFainted,
+      avgHpRatio,
+      leadHpRatio,
+      minHpRatio,
+      upcomingMajorFight,
+      totalBalls,
+      wave,
+      lowPpNeeded,
+    );
     if (score > bestScore) {
       bestScore = score;
       bestRewardIdx = i;

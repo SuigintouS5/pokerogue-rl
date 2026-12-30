@@ -635,6 +635,45 @@ function isTerminal(state: SimState): { done: boolean; playerWon: boolean } {
  * Static state evaluation:
  * Maximizes winning, remaining player HP%, alive teammates, speed (fewest turns), and PP conservation.
  */
+const USEFUL_STATUS_MOVES = new Set([
+  "recover",
+  "roost",
+  "synthesis",
+  "moonlight",
+  "morning sun",
+  "slack off",
+  "soft-boiled",
+  "milk drink",
+  "shore up",
+  "rest",
+  "strength sap",
+  "wish",
+  "swords dance",
+  "dragon dance",
+  "quiver dance",
+  "nasty plot",
+  "calm mind",
+  "shell smash",
+  "bulk up",
+  "coil",
+  "shift gear",
+  "tail glow",
+  "victory dance",
+  "belly drum",
+  "leech seed",
+  "salt cure",
+  "curse",
+  "toxic",
+  "will-o-wisp",
+  "spore",
+  "sleep powder",
+  "hypnosis",
+  "yawn",
+  "dark void",
+  "thunder wave",
+  "glare",
+]);
+
 function evaluateState(state: SimState): number {
   let pHpSum = 0;
   let pAlive = 0;
@@ -655,22 +694,24 @@ function evaluateState(state: SimState): number {
 
   if (eAlive === 0) {
     // Victory: heavily reward remaining HP, alive count, fewest turns, and least PP spent!
-    return 10000 + pHpSum * 450 + pAlive * 220 - state.turns * 35 - state.ppSpent * 6;
+    return 10000 + pHpSum * 450 + pAlive * 220 - state.turns * 40 - state.ppSpent * 6;
   }
   if (pAlive === 0) {
-    // Defeat: prefer having dealt more damage at least
-    return -10000 - eHpSum * 200 - eAlive * 150;
+    // Defeat: prefer having dealt more damage & taken down more enemies
+    return -10000 - eHpSum * 250 - eAlive * 300;
   }
 
   const pActive = state.playerParty[state.pActive];
   const setupBonus =
-    pActive && pActive.hp / pActive.maxHp > 0.4
+    pActive && pActive.hp / pActive.maxHp > 0.45
       ? Math.max(0, pActive.stages[Stat.ATK]) * 25
         + Math.max(0, pActive.stages[Stat.SPATK]) * 25
         + Math.max(0, pActive.stages[Stat.SPD]) * 20
       : 0;
 
-  return pHpSum * 420 + pAlive * 220 - eHpSum * 420 - eAlive * 240 + setupBonus - state.turns * 22 - state.ppSpent * 4;
+  // Strongly value killing enemies (-eAlive*520, -eHpSum*520) and tempo (-turns*40)
+  // so Alpha-Beta never stalls with status moves to push Enemy #2 behind the depth-3 horizon!
+  return pHpSum * 420 + pAlive * 240 - eHpSum * 520 - eAlive * 520 + setupBonus - state.turns * 40 - state.ppSpent * 4;
 }
 
 /**
@@ -683,6 +724,15 @@ function getOrderedPlayerActions(
   const pMon = state.playerParty[state.pActive];
   const eMon = state.enemyParty[state.eActive];
   const actions: Array<{ action: number; label: string; hint: number }> = [];
+
+  const hasDamagingOption = pMon.moves.some(
+    mv =>
+      mv.usable
+      && mv.pp > 0
+      && mv.category !== MoveCategory.STATUS
+      && mv.power > 0
+      && calcDamage(pMon, mv, eMon, state.weather, state.terrain) > 0,
+  );
 
   for (const mv of pMon.moves) {
     if (!mv.usable || mv.pp <= 0) {
@@ -702,8 +752,19 @@ function getOrderedPlayerActions(
       }
     } else if (HEAL_MOVES.has(mv.lowerName)) {
       hint = pMon.hp / pMon.maxHp < 0.5 ? 90 : -30;
+    } else if (USEFUL_STATUS_MOVES.has(mv.lowerName)) {
+      // Only consider setup/DoT/sleep when enemy is not already almost dead
+      if (eMon.hp / eMon.maxHp < 0.35 && hasDamagingOption) {
+        continue;
+      }
+      hint = 40;
     } else {
-      hint = 25;
+      // Prune filler status moves (Growl, Tail Whip, Leer, Sand Attack, etc.) when a damaging move exists
+      // to completely eliminate Horizon-Effect stalling!
+      if (hasDamagingOption) {
+        continue;
+      }
+      hint = -20;
     }
     actions.push({ action: mv.index, label: `${mv.name}${tag}`, hint });
   }
@@ -711,6 +772,10 @@ function getOrderedPlayerActions(
   if (allowSwitch) {
     for (let i = 0; i < state.playerParty.length; i++) {
       if (i === state.pActive || state.playerParty[i].hp <= 0) {
+        continue;
+      }
+      // Avoid switching into a critically injured mon (<35% HP) that would just get KO'd on switch-in
+      if (state.playerParty[i].hp / state.playerParty[i].maxHp < 0.35) {
         continue;
       }
       actions.push({

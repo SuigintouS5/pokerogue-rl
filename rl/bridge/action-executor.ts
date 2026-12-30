@@ -33,7 +33,6 @@ export function executeAction(scene: BattleScene, actionId: number): ActionExecu
 
   if (phaseName === "CommandPhase") {
     const cmdPhase = phase as CommandPhase;
-    const fieldIndex = cmdPhase.getFieldIndex();
     const mon = cmdPhase.getPokemon();
 
     // 0..3: move 0..3 targeting enemy 0 (or single/AOE)
@@ -137,9 +136,10 @@ export function executeAction(scene: BattleScene, actionId: number): ActionExecu
     const party = scene.getPlayerParty();
     const battlerCount = scene.currentBattle?.getBattlerCount?.() ?? 1;
 
-    let slot = actionId >= ACTION_RANGES.SWITCH_START && actionId < ACTION_RANGES.BALL_T0_START
-      ? actionId - ACTION_RANGES.SWITCH_START
-      : -1;
+    let slot =
+      actionId >= ACTION_RANGES.SWITCH_START && actionId < ACTION_RANGES.BALL_T0_START
+        ? actionId - ACTION_RANGES.SWITCH_START
+        : -1;
 
     if (actionId === ACTION_RANGES.NO_SWITCH && !isModal) {
       scene.ui.setMode(UiMode.MESSAGE);
@@ -148,7 +148,13 @@ export function executeAction(scene: BattleScene, actionId: number): ActionExecu
     }
 
     // Validate chosen slot; fallback to first alive bench pokemon
-    if (slot < battlerCount || slot >= party.length || !party[slot] || party[slot].isFainted() || party[slot].isOnField?.()) {
+    if (
+      slot < battlerCount
+      || slot >= party.length
+      || !party[slot]
+      || party[slot].isFainted()
+      || party[slot].isOnField?.()
+    ) {
       slot = party.findIndex((p, idx) => idx >= battlerCount && p && !p.isFainted() && !p.isOnField?.());
     }
 
@@ -167,7 +173,13 @@ export function executeAction(scene: BattleScene, actionId: number): ActionExecu
 
     if (actionId >= ACTION_RANGES.SWITCH_START && actionId < ACTION_RANGES.BALL_T0_START) {
       const slot = actionId - ACTION_RANGES.SWITCH_START;
-      if (slot >= battlerCount && slot < party.length && party[slot] && !party[slot].isFainted() && !party[slot].isOnField?.()) {
+      if (
+        slot >= battlerCount
+        && slot < party.length
+        && party[slot]
+        && !party[slot].isFainted()
+        && !party[slot].isOnField?.()
+      ) {
         scene.ui.setMode(UiMode.MESSAGE);
         scene.phaseManager.unshiftNew("SwitchSummonPhase", SwitchType.INITIAL_SWITCH, fieldIndex, slot, true);
         phase.end();
@@ -184,7 +196,8 @@ export function executeAction(scene: BattleScene, actionId: number): ActionExecu
   if (phaseName === "SelectModifierPhase") {
     const modPhase = phase as SelectModifierPhase;
     const handler = scene.ui.handlers[UiMode.MODIFIER_SELECT] as any;
-    const callback: ((rowCursor: number, cursor: number) => boolean) | undefined = handler?.modifierSelectCallback;
+    const callback: ((rowCursor: number, cursor: number) => boolean) | undefined =
+      handler?.onActionInput ?? handler?.modifierSelectCallback;
 
     if (actionId === ACTION_RANGES.SKIP_SHOP) {
       scene.ui.clearText();
@@ -235,12 +248,7 @@ export function executeAction(scene: BattleScene, actionId: number): ActionExecu
     const pokemon = (learnPhase as any).getPokemon?.();
     const move = allMoves[moveId];
 
-    if (
-      actionId >= ACTION_RANGES.LEARN_REPLACE_START &&
-      actionId < ACTION_RANGES.LEARN_SKIP &&
-      pokemon &&
-      move
-    ) {
+    if (actionId >= ACTION_RANGES.LEARN_REPLACE_START && actionId < ACTION_RANGES.LEARN_SKIP && pokemon && move) {
       const replaceIdx = actionId - ACTION_RANGES.LEARN_REPLACE_START;
       if (replaceIdx < pokemon.getMoveset().length) {
         scene.ui.setMode(UiMode.MESSAGE);

@@ -272,7 +272,7 @@ export function installRlBrowserBridge(): void {
     if (phaseName === "SelectModifierPhase" && uiMode === UiMode.PARTY) {
       const partyHandler = scene.ui.handlers[UiMode.PARTY] as any;
       const party = scene.getPlayerParty?.() ?? [];
-      const filter = partyHandler?.pokemonFilter;
+      const filter = partyHandler?.selectFilter ?? partyHandler?.pokemonFilter;
       let bestIdx = -1;
       let bestScore = Number.NEGATIVE_INFINITY;
       for (let i = 0; i < party.length; i++) {

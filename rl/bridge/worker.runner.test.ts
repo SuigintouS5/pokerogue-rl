@@ -187,7 +187,7 @@ class HeadlessPokeRogueSession {
     if (mode === UiMode.PARTY && phaseName === "SelectModifierPhase") {
       const partyHandler = ui.handlers[UiMode.PARTY] as any;
       const party = scene.getPlayerParty();
-      const filter = partyHandler?.pokemonFilter;
+      const filter = partyHandler?.selectFilter ?? partyHandler?.pokemonFilter;
       const partyUiMode = partyHandler?.partyUiMode;
 
       let bestIdx = -1;
@@ -376,7 +376,25 @@ class HeadlessPokeRogueSession {
           await new Promise(r => setImmediate(r));
           continue;
         }
+        const modHandler = scene.ui?.handlers?.[UiMode.MODIFIER_SELECT] as any;
         const rewardOptions = (activePhase as any).typeOptions ?? [];
+        const hasCallback = Boolean(modHandler?.onActionInput ?? modHandler?.modifierSelectCallback);
+        if (scene.ui?.mode !== UiMode.MODIFIER_SELECT || !hasCallback || rewardOptions.length === 0) {
+          if (samePhaseTicks >= 10) {
+            await new Promise(r => setTimeout(r, 2));
+          } else {
+            await new Promise(r => setImmediate(r));
+          }
+          if (samePhaseTicks >= 150) {
+            try {
+              activePhase.end();
+            } catch {
+              // ignore
+            }
+            samePhaseTicks = 0;
+          }
+          continue;
+        }
         const pick = pickSmartShopAction(scene, rewardOptions, this.shopPurchasesThisWave, 2);
         if (pick.action >= ACTION_RANGES.SHOP_START && pick.action < ACTION_RANGES.REROLL) {
           this.shopPurchasesThisWave++;
