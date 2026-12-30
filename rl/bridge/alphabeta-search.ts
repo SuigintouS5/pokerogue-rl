@@ -899,9 +899,26 @@ function evaluateState(state: SimState): number {
         * sweepMult
       : 0;
 
-  // Strongly value killing enemies (-eAlive*520, -eHpSum*520) and tempo (-turns*40)
+  const eActive = state.enemyParty[state.eActive];
+  const bossDotBonus =
+    eActive && eActive.hp > 0 && eActive.bossSegments > 1
+      ? (eActive.seeded ? 360 : 0)
+        + (eActive.status === StatusEffect.BURN || eActive.status === StatusEffect.TOXIC ? 220 : 0)
+        + (eActive.status === StatusEffect.SLEEP ? 180 : 0)
+      : 0;
+
+  // Strongly value killing enemies (-eAlive*520, -eHpSum*520), Boss DoT, and tempo (-turns*40)
   // so Alpha-Beta never stalls with status moves to push Enemy #2 behind the depth-3 horizon!
-  return pHpSum * 420 + pAlive * 240 - eHpSum * 520 - eAlive * 520 + setupBonus - state.turns * 40 - state.ppSpent * 4;
+  return (
+    pHpSum * 420
+    + pAlive * 240
+    - eHpSum * 520
+    - eAlive * 520
+    + setupBonus
+    + bossDotBonus
+    - state.turns * 40
+    - state.ppSpent * 4
+  );
 }
 
 /**

@@ -8,7 +8,7 @@ import type { PlayerPokemon } from "#field/pokemon";
 import { getPlayerShopModifierTypeOptionsForWave, type ModifierTypeOption } from "#modifiers/modifier-type";
 import { ACTION_RANGES } from "./protocol";
 
-const PRE_BOSS_X_WAVES = new Set([94, 99, 114, 144, 164, 189, 194, 199]);
+const PRE_BOSS_X_WAVES = new Set([114, 144, 149, 164, 181, 183, 185, 187, 189, 194, 199]);
 const BOSS_COUNTER_TYPES = new Set<PokemonType>([
   PokemonType.FAIRY,
   PokemonType.STEEL,
@@ -541,7 +541,7 @@ export function pickSmartShopAction(
       for (let i = 0; i < Math.min(6, shopOpts.length); i++) {
         const opt = shopOpts[i];
         const text = `${String(opt?.type?.name ?? "")} ${String((opt?.type as any)?.id ?? "")}`.toLowerCase();
-        if (opt?.type && money >= (opt.cost ?? Number.POSITIVE_INFINITY) * 1.5 && isCombatXItem(text)) {
+        if (opt?.type && money >= (opt.cost ?? Number.POSITIVE_INFINITY) * 1.2 && isCombatXItem(text)) {
           return {
             action: ACTION_RANGES.SHOP_START + i,
             label: `Smart Shop: Mua ${opt.type.name} [Boss Prep] (${opt.cost}₽)`,

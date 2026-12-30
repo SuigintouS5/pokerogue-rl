@@ -246,8 +246,20 @@ function evaluateWildCatchValue(
   }
   score += Math.min(30, weaknessCoverage * 12);
 
-  // If party is already 6/6, only catch truly exceptional S-tier boss counters / high-synergy mons
-  const threshold = party.length >= 6 ? 85 : 45;
+  // If party is already 6/6, replace weak non-utility early mons (BST < 490) with strong late-game mons (BST >= 510)
+  let threshold = 45;
+  if (party.length >= 6) {
+    const hasWeakReplaceable = party.some((p, idx) => {
+      if (idx === 0 || !p || p.shiny) {
+        return false;
+      }
+      const sp = p.species as any;
+      const pBst: number = sp?.baseTotal ?? 300;
+      const ab = String(p.getAbility?.()?.name ?? "").toLowerCase();
+      return pBst < 490 && ab !== "pickup" && ab !== "honey gather" && !sp?.legendary && !sp?.subLegendary;
+    });
+    threshold = hasWeakReplaceable && bst >= 510 ? 58 : 85;
+  }
   return { shouldCatch: score >= threshold, reason: synergyTag, score };
 }
 
