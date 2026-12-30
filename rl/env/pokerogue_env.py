@@ -33,6 +33,9 @@ OBS_SHAPES = {
 # Default starter trio: Bulbasaur (1), Charmander (4), Squirtle (7)
 DEFAULT_STARTERS = [1, 4, 7]
 
+# Unified persistent local account file shared across train, benchmark, collect_demos, and browser HUD
+DEFAULT_ACCOUNT_PATH = Path(__file__).resolve().parents[1] / "profile" / "account.json"
+
 
 def _find_pnpm_cmd() -> str:
     """Locate pnpm executable on Windows or Linux/Kaggle."""

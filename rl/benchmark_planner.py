@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import argparse
 import time
-from env import DEFAULT_STARTERS, PokeRogueEnv
+from env import DEFAULT_ACCOUNT_PATH, DEFAULT_STARTERS, PokeRogueEnv
 
 SUITE_SEEDS = [1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009]
 
@@ -19,17 +19,22 @@ def main() -> None:
     parser.add_argument("--episodes", type=int, default=3)
     parser.add_argument("--suite", action="store_true", help="Run fixed 10-seed Classic benchmark suite (seeds 1000..1009)")
     parser.add_argument("--max-wave", type=int, default=200)
-    parser.add_argument("--auto-gacha", action="store_true")
+    parser.add_argument("--auto-gacha", action="store_true", default=True)
+    parser.add_argument("--no-auto-gacha", action="store_false", dest="auto_gacha")
+    parser.add_argument("--account-path", type=str, default=str(DEFAULT_ACCOUNT_PATH))
+    parser.add_argument("--no-account", action="store_true", help="Disable persistent account save")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
 
     seeds = SUITE_SEEDS if args.suite else [1000 + i for i in range(args.episodes)]
+    account_path = None if args.no_account else args.account_path
 
     env = PokeRogueEnv(
         starters=DEFAULT_STARTERS,
         max_wave=args.max_wave,
         max_battle_steps=80,
         auto_gacha=args.auto_gacha,
+        meta_save_path=account_path,
     )
     waves: list[int] = []
     steps_per_wave: list[float] = []

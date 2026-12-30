@@ -13,7 +13,7 @@ from stable_baselines3.common.callbacks import BaseCallback, CheckpointCallback
 from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecNormalize
 
-from env import DEFAULT_STARTERS, PokeRogueEnv
+from env import DEFAULT_ACCOUNT_PATH, DEFAULT_STARTERS, PokeRogueEnv
 
 CURRICULUM_STAGES = [20, 50, 100, 200]
 
@@ -84,19 +84,18 @@ def make_env(
     max_battle_steps: int,
     auto_gacha: bool,
     gacha_machine: str,
-    meta_save_dir: Path | None,
+    account_path: Path | None,
 ):
     def _init():
         if rank > 0:
             time.sleep(rank * 2.0)
-        meta_save_path = (meta_save_dir / f"meta_worker_{rank}.json") if (auto_gacha and meta_save_dir) else None
         env = PokeRogueEnv(
             starters=starters,
             max_wave=max_wave,
             max_battle_steps=max_battle_steps,
             auto_gacha=auto_gacha,
             gacha_machine=gacha_machine,
-            meta_save_path=meta_save_path,
+            meta_save_path=account_path,
         )
         return Monitor(env)
 
@@ -135,7 +134,25 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--auto-gacha",
         action="store_true",
-        help="Persist GameData across episodes, auto-pull Egg Gacha with vouchers, and pick unlocked starters/Egg Moves",
+        default=True,
+        help="Auto-pull Egg Gacha & spend Candies on the shared account (default: enabled)",
+    )
+    parser.add_argument(
+        "--no-auto-gacha",
+        action="store_false",
+        dest="auto_gacha",
+        help="Disable Auto-Gacha & Auto-Candy",
+    )
+    parser.add_argument(
+        "--account-path",
+        type=str,
+        default=str(DEFAULT_ACCOUNT_PATH),
+        help="Shared persistent account JSON file (default: rl/profile/account.json)",
+    )
+    parser.add_argument(
+        "--no-account",
+        action="store_true",
+        help="Run with a fresh temporary account instead of saving to rl/profile/account.json",
     )
     parser.add_argument(
         "--gacha-machine",
@@ -154,6 +171,10 @@ def main() -> None:
     log_dir = Path(args.log_dir)
     log_dir.mkdir(parents=True, exist_ok=True)
 
+    account_path = None if args.no_account else Path(args.account_path)
+    if account_path is not None:
+        print(f"Using shared persistent account: {account_path} (auto_gacha={args.auto_gacha})")
+
     env_fns = [
         make_env(
             i,
@@ -162,7 +183,7 @@ def main() -> None:
             args.max_battle_steps,
             args.auto_gacha,
             args.gacha_machine,
-            save_dir if args.auto_gacha else None,
+            account_path,
         )
         for i in range(args.n_envs)
     ]

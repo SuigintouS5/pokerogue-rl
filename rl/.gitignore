@@ -2,6 +2,7 @@
 checkpoints*/
 logs*/
 demos/
+profile/
 **/__pycache__/
 *.pyc
 *.zip

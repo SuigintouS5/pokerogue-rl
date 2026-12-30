@@ -2,11 +2,7 @@ import type { BattleScene } from "#app/battle-scene";
 import { VALUE_REDUCTION_MAX } from "#app/constants";
 import { speciesDataRegistry } from "#app/global-species-data-registry";
 import { speciesEggMoves } from "#balance/egg-moves";
-import {
-  getPassiveCandyCount,
-  getSameSpeciesEggCandyCounts,
-  getValueReductionCandyCounts,
-} from "#balance/starters";
+import { getPassiveCandyCount, getSameSpeciesEggCandyCounts, getValueReductionCandyCounts } from "#balance/starters";
 import { Egg, type IEggOptions } from "#data/egg";
 import { Gender } from "#data/gender";
 import { EggSourceType } from "#enums/egg-source-types";
@@ -121,7 +117,9 @@ export function runAutoCandyUpgrades(scene: BattleScene): {
     const dex = (dexData as any)[idStr];
     const isUnlocked =
       dex && ((dex.caughtCount ?? 0) > 0 || (dex.hatchedCount ?? 0) > 0 || (dex.caughtAttr ?? 0n) > 0n);
-    if (!isUnlocked) continue;
+    if (!isUnlocked) {
+      continue;
+    }
 
     const speciesId = Number(idStr) as SpeciesId;
     let baseCost: number;
@@ -130,7 +128,9 @@ export function runAutoCandyUpgrades(scene: BattleScene): {
     } catch {
       continue;
     }
-    if (!Number.isFinite(baseCost) || baseCost <= 0) continue;
+    if (!Number.isFinite(baseCost) || baseCost <= 0) {
+      continue;
+    }
 
     // 1. Unlock Passive Ability
     const passiveAttr: number = entry.passiveAttr ?? 0;
@@ -157,9 +157,9 @@ export function runAutoCandyUpgrades(scene: BattleScene): {
 
     // 3. Same-Species Egg (once Passive + Cost Reductions are maxed)
     if (
-      (entry.passiveAttr & PassiveAttr.UNLOCKED) !== 0 &&
-      (entry.valueReduction ?? 0) >= VALUE_REDUCTION_MAX &&
-      Array.isArray(gd.eggs)
+      (entry.passiveAttr & PassiveAttr.UNLOCKED) !== 0
+      && (entry.valueReduction ?? 0) >= VALUE_REDUCTION_MAX
+      && Array.isArray(gd.eggs)
     ) {
       const eggCost = getSameSpeciesEggCandyCounts(baseCost as any);
       while (entry.candyCount >= eggCost && gd.eggs.length < MAX_EGG_STORAGE) {
@@ -197,9 +197,9 @@ export function runAutoGacha(scene: BattleScene, machine: GachaMachineName = "mo
         for (let i = 1; i <= cfg.count; i++) {
           const opts: IEggOptions = { pulled: true, sourceType };
           if (
-            i === cfg.count &&
-            cfg.guaranteedTier !== EggTier.COMMON &&
-            !batch.some(e => e.tier >= cfg.guaranteedTier)
+            i === cfg.count
+            && cfg.guaranteedTier !== EggTier.COMMON
+            && !batch.some(e => e.tier >= cfg.guaranteedTier)
           ) {
             opts.tier = cfg.guaranteedTier;
           }
@@ -243,7 +243,9 @@ export function snapshotMetaProgression(scene: BattleScene): MetaProgressionSnap
 export function restoreMetaProgression(scene: BattleScene, snap: MetaProgressionSnapshot): void {
   const gd = scene.gameData;
   const reviveBigInts = (obj: unknown) =>
-    JSON.parse(JSON.stringify(obj), (_k, v) => (typeof v === "string" && /^\d+n$/.test(v) ? BigInt(v.slice(0, -1)) : v));
+    JSON.parse(JSON.stringify(obj), (_k, v) =>
+      typeof v === "string" && /^\d+n$/.test(v) ? BigInt(v.slice(0, -1)) : v,
+    );
 
   if (snap.dexData) {
     Object.assign(gd.dexData, reviveBigInts(snap.dexData));
@@ -265,6 +267,85 @@ export function restoreMetaProgression(scene: BattleScene, snap: MetaProgression
   }
 }
 
+function parseMaybeBigInt(v: unknown): bigint {
+  if (typeof v === "bigint") {
+    return v;
+  }
+  if (typeof v === "number" && Number.isFinite(v)) {
+    return BigInt(Math.trunc(v));
+  }
+  if (typeof v === "string") {
+    const cleaned = v.endsWith("n") ? v.slice(0, -1) : v;
+    if (/^\d+$/.test(cleaned)) {
+      return BigInt(cleaned);
+    }
+  }
+  return 0n;
+}
+
+/**
+ * Safely merge two MetaProgressionSnapshots (union of unlocks, Egg Moves, Passives, IVs, Cost Reductions)
+ * so multiple parallel RL workers and the browser never overwrite each other's permanent unlocks.
+ */
+export function mergeMetaProgressionSnapshots(
+  base: MetaProgressionSnapshot,
+  incoming: MetaProgressionSnapshot,
+): MetaProgressionSnapshot {
+  const mergedDex: Record<number, any> = { ...(base.dexData ?? {}) };
+  for (const [idStr, incRaw] of Object.entries(incoming.dexData ?? {})) {
+    const id = Number(idStr);
+    const prev = mergedDex[id];
+    const inc = incRaw as any;
+    if (!prev) {
+      mergedDex[id] = inc;
+      continue;
+    }
+    const mergedIvs =
+      Array.isArray(prev.ivs) && Array.isArray(inc.ivs)
+        ? prev.ivs.map((v: number, idx: number) => Math.max(v ?? 0, inc.ivs[idx] ?? 0))
+        : (inc.ivs ?? prev.ivs);
+    mergedDex[id] = {
+      ...prev,
+      ...inc,
+      seenCount: Math.max(prev.seenCount ?? 0, inc.seenCount ?? 0),
+      caughtCount: Math.max(prev.caughtCount ?? 0, inc.caughtCount ?? 0),
+      hatchedCount: Math.max(prev.hatchedCount ?? 0, inc.hatchedCount ?? 0),
+      seenAttr: `${(parseMaybeBigInt(prev.seenAttr) | parseMaybeBigInt(inc.seenAttr)).toString()}n`,
+      caughtAttr: `${(parseMaybeBigInt(prev.caughtAttr) | parseMaybeBigInt(inc.caughtAttr)).toString()}n`,
+      ivs: mergedIvs,
+    };
+  }
+
+  const mergedStarter: Record<number, any> = { ...(base.starterData ?? {}) };
+  for (const [idStr, incRaw] of Object.entries(incoming.starterData ?? {})) {
+    const id = Number(idStr);
+    const prev = mergedStarter[id];
+    const inc = incRaw as any;
+    if (!prev) {
+      mergedStarter[id] = inc;
+      continue;
+    }
+    mergedStarter[id] = {
+      ...prev,
+      ...inc,
+      eggMoves: (Number(prev.eggMoves) || 0) | (Number(inc.eggMoves) || 0),
+      passiveAttr: (Number(prev.passiveAttr) || 0) | (Number(inc.passiveAttr) || 0),
+      valueReduction: Math.max(Number(prev.valueReduction) || 0, Number(inc.valueReduction) || 0),
+      candyCount: Math.max(Number(prev.candyCount) || 0, Number(inc.candyCount) || 0),
+      friendship: Math.max(Number(prev.friendship) || 0, Number(inc.friendship) || 0),
+    };
+  }
+
+  return {
+    dexData: mergedDex,
+    starterData: mergedStarter,
+    voucherCounts: { ...(base.voucherCounts ?? {}), ...(incoming.voucherCounts ?? {}) },
+    eggs: Array.isArray(incoming.eggs) ? incoming.eggs : (base.eggs ?? []),
+    eggPity: incoming.eggPity ?? base.eggPity,
+    unlockPity: incoming.unlockPity ?? base.unlockPity,
+  };
+}
+
 /**
  * Build a legal Classic team (total starter cost <= maxCost) from the account's unlocked starter pool,
  * prioritizing newly unlocked Egg Moves while keeping exploration diversity.
@@ -284,7 +365,9 @@ export function buildStartersFromUnlockedPool(
     const dex = entry as any;
     const isUnlocked =
       dex && ((dex.caughtCount ?? 0) > 0 || (dex.hatchedCount ?? 0) > 0 || (dex.caughtAttr ?? 0n) > 0n);
-    if (!isUnlocked) continue;
+    if (!isUnlocked) {
+      continue;
+    }
 
     const speciesId = Number(idStr) as SpeciesId;
     let cost = 3;
@@ -293,7 +376,9 @@ export function buildStartersFromUnlockedPool(
     } catch {
       continue;
     }
-    if (!Number.isFinite(cost) || cost <= 0 || cost > maxCost) continue;
+    if (!Number.isFinite(cost) || cost <= 0 || cost > maxCost) {
+      continue;
+    }
 
     const sEntry = (starterData as any)[speciesId];
     const eggMoveMask: number = typeof sEntry?.eggMoves === "number" ? sEntry.eggMoves : 0;
@@ -317,7 +402,9 @@ export function buildStartersFromUnlockedPool(
   const chosen: Array<{ speciesId: SpeciesId; unlockedEggMoves: MoveId[] }> = [];
   let remainingCost = maxCost;
   for (const c of candidates) {
-    if (chosen.length >= 6) break;
+    if (chosen.length >= 6) {
+      break;
+    }
     if (c.cost <= remainingCost) {
       chosen.push({ speciesId: c.speciesId, unlockedEggMoves: c.unlockedEggMoves });
       remainingCost -= c.cost;
@@ -347,10 +434,14 @@ export function buildStartersFromUnlockedPool(
     // Prepend unlocked Egg Moves (up to 4 total moves) so the agent benefits from gacha upgrades!
     const mergedMoves: MoveId[] = [];
     for (const em of pick.unlockedEggMoves) {
-      if (!mergedMoves.includes(em) && mergedMoves.length < 4) mergedMoves.push(em);
+      if (!mergedMoves.includes(em) && mergedMoves.length < 4) {
+        mergedMoves.push(em);
+      }
     }
     for (const bm of baseMoves) {
-      if (!mergedMoves.includes(bm) && mergedMoves.length < 4) mergedMoves.push(bm);
+      if (!mergedMoves.includes(bm) && mergedMoves.length < 4) {
+        mergedMoves.push(bm);
+      }
     }
 
     starters.push({

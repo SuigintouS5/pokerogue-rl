@@ -4,7 +4,63 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
+import fs from "node:fs";
+import path from "node:path";
 import { defineConfig, loadEnv, type PluginOption, type UserConfig, type UserConfigFnPromise } from "vite";
+
+/**
+ * Dev-only middleware exposing GET/POST `/__rl_account` so the Browser HUD and
+ * headless RL training share one persistent local account (`rl/profile/account.json`).
+ */
+function rlAccountSyncPlugin(): PluginOption {
+  const accountPath = path.resolve(process.cwd(), "rl/profile/account.json");
+  return {
+    name: "rl-account-sync",
+    configureServer(server) {
+      server.middlewares.use("/__rl_account", (req, res) => {
+        res.setHeader("Content-Type", "application/json");
+        if (req.method === "GET") {
+          if (!fs.existsSync(accountPath)) {
+            res.statusCode = 404;
+            res.end(JSON.stringify({ exists: false }));
+            return;
+          }
+          try {
+            res.statusCode = 200;
+            res.end(fs.readFileSync(accountPath, "utf8"));
+          } catch (err) {
+            res.statusCode = 500;
+            res.end(JSON.stringify({ error: String(err) }));
+          }
+          return;
+        }
+        if (req.method === "POST") {
+          let body = "";
+          req.on("data", chunk => {
+            body += String(chunk);
+          });
+          req.on("end", () => {
+            try {
+              JSON.parse(body); // validate JSON
+              fs.mkdirSync(path.dirname(accountPath), { recursive: true });
+              const tmpPath = `${accountPath}.browser.tmp`;
+              fs.writeFileSync(tmpPath, body, "utf8");
+              fs.renameSync(tmpPath, accountPath);
+              res.statusCode = 200;
+              res.end(JSON.stringify({ ok: true }));
+            } catch (err) {
+              res.statusCode = 400;
+              res.end(JSON.stringify({ error: String(err) }));
+            }
+          });
+          return;
+        }
+        res.statusCode = 405;
+        res.end(JSON.stringify({ error: "Method not allowed" }));
+      });
+    },
+  };
+}
 
 /**
  * Default config object used for both Vitest and local dev runs.
@@ -82,6 +138,7 @@ export default defineConfig(async config => {
     ...(await sharedConfig(config)),
     base: "",
     publicDir: command === "serve" ? "assets" : false,
+    plugins: [...((await sharedConfig(config)).plugins ?? []), ...(command === "serve" ? [rlAccountSyncPlugin()] : [])],
     server: {
       port: Number.isNaN(envPort) ? 8000 : envPort,
     },

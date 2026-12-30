@@ -3,7 +3,15 @@ import { Button } from "#enums/buttons";
 import { UiMode } from "#enums/ui-mode";
 import { getPlayerShopModifierTypeOptionsForWave } from "#modifiers/modifier-type";
 import { executeAction } from "../rl/bridge/action-executor";
-import { countMetaStats, type GachaMachineName, runAutoGacha } from "../rl/bridge/auto-gacha";
+import {
+  countMetaStats,
+  type GachaMachineName,
+  type MetaProgressionSnapshot,
+  mergeMetaProgressionSnapshots,
+  restoreMetaProgression,
+  runAutoGacha,
+  snapshotMetaProgression,
+} from "../rl/bridge/auto-gacha";
 import { ACTION_RANGES, type RlInferenceResponse } from "../rl/bridge/protocol";
 import { pickSmartShopAction, pickWeakestPartySlotToRelease } from "../rl/bridge/smart-shop";
 import { type DecisionContext, encodeState } from "../rl/bridge/state-encoder";
@@ -18,9 +26,12 @@ const DECISION_PHASES = new Set(["CommandPhase", "SwitchPhase", "LearnMovePhase"
 export function installRlBrowserBridge(): void {
   const params = new URLSearchParams(window.location.search);
   const wsUrl = params.get("rl_ws") ?? "ws://127.0.0.1:8765";
-  const autoGachaEnabled = params.get("auto_gacha") === "1";
+  const autoGachaEnabled = params.get("auto_gacha") !== "0";
+  const accountSyncEnabled = params.get("account") !== "0";
   const gachaMachine = (params.get("gacha_machine") as GachaMachineName | null) ?? "move_up";
   let usePlannerMode = params.get("mode") !== "ppo";
+  let accountSyncedOnBoot = false;
+  let accountSyncInFlight = false;
 
   let ws: WebSocket | null = null;
   let connected = false;
@@ -59,7 +70,8 @@ export function installRlBrowserBridge(): void {
       <span id="rl-status" style="font-size:11px;padding:2px 6px;border-radius:4px;background:#7f1d1d;color:#fecaca;">Disconnected</span>
     </div>
     <div id="rl-meta" style="color:#cbd5e1;margin-bottom:4px;">Wave: - | Phase: - | Value: -</div>
-    <div id="rl-gacha-meta" style="color:#a5b4fc;font-size:11px;margin-bottom:8px;">${autoGachaEnabled ? `Auto-Gacha: ON (${gachaMachine})` : "Auto-Gacha: OFF (thêm &auto_gacha=1 để bật)"}</div>
+    <div id="rl-gacha-meta" style="color:#a5b4fc;font-size:11px;margin-bottom:4px;">${autoGachaEnabled ? `Auto-Gacha: ON (${gachaMachine})` : "Auto-Gacha: OFF"}</div>
+    <div id="rl-account-meta" style="color:#86efac;font-size:11px;margin-bottom:8px;">${accountSyncEnabled ? "Account: Đang đồng bộ rl/profile/account.json..." : "Account Sync: OFF"}</div>
     <div style="font-weight:600;color:#94a3b8;margin-bottom:4px;">Top-3 Actions</div>
     <div id="rl-top3" style="margin-bottom:10px;min-height:54px;color:#e2e8f0;">Waiting for decision...</div>
     <div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;">
@@ -76,7 +88,38 @@ export function installRlBrowserBridge(): void {
   const statusEl = hud.querySelector("#rl-status") as HTMLSpanElement;
   const metaEl = hud.querySelector("#rl-meta") as HTMLDivElement;
   const gachaMetaEl = hud.querySelector("#rl-gacha-meta") as HTMLDivElement;
+  const accountMetaEl = hud.querySelector("#rl-account-meta") as HTMLDivElement;
   const top3El = hud.querySelector("#rl-top3") as HTMLDivElement;
+
+  async function syncAccountWithDisk(scene: typeof globalScene, pullFirst: boolean): Promise<void> {
+    if (!accountSyncEnabled || !scene?.gameData || accountSyncInFlight) {
+      return;
+    }
+    accountSyncInFlight = true;
+    try {
+      let merged = snapshotMetaProgression(scene);
+      if (pullFirst) {
+        const res = await fetch("/__rl_account");
+        if (res.ok) {
+          const diskSnap = (await res.json()) as MetaProgressionSnapshot;
+          merged = mergeMetaProgressionSnapshots(diskSnap, merged);
+          restoreMetaProgression(scene, merged);
+          scene.gameData.saveSystem?.().catch?.(() => {});
+        }
+      }
+      await fetch("/__rl_account", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(merged),
+      });
+      const stats = countMetaStats(scene);
+      accountMetaEl.textContent = `Account: rl/profile/account.json (Pool ${stats.unlockedStarters} · EM ${stats.unlockedEggMoves})`;
+    } catch {
+      accountMetaEl.textContent = "Account: local browser save";
+    } finally {
+      accountSyncInFlight = false;
+    }
+  }
   const pauseBtn = hud.querySelector("#rl-pause-btn") as HTMLButtonElement;
   const modeBtn = hud.querySelector("#rl-mode-btn") as HTMLButtonElement;
   const delaySlider = hud.querySelector("#rl-delay-slider") as HTMLInputElement;
@@ -193,22 +236,33 @@ export function installRlBrowserBridge(): void {
     }
 
     const wave = scene.currentBattle?.waveIndex ?? 1;
+    let waveChanged = false;
     if (wave !== lastWave) {
       lastWave = wave;
       battleSteps = 0;
       shopPurchasesThisWave = 0;
+      waveChanged = true;
+    }
+
+    if (accountSyncEnabled && scene.gameData && !accountSyncedOnBoot) {
+      accountSyncedOnBoot = true;
+      void syncAccountWithDisk(scene, true);
     }
 
     // Optional Auto-Gacha & Auto-Candy in browser mode: spend vouchers + candies automatically & display meta stats
     if (autoGachaEnabled && scene.gameData) {
       const report = runAutoGacha(scene, gachaMachine);
       gachaMetaEl.textContent = `Gacha (${gachaMachine}): Eggs ${report.eggsInIncubator} | Vouchers ${report.vouchersRemaining} | Pool ${report.unlockedStarters} (${report.unlockedEggMoves} EM)`;
-      if (report.eggsPulled > 0 || report.passivesUnlocked > 0 || report.costReductionsBought > 0) {
+      if (report.eggsPulled > 0 || report.passivesUnlocked > 0 || report.costReductionsBought > 0 || waveChanged) {
         scene.gameData.saveSystem?.().catch?.(() => {});
+        void syncAccountWithDisk(scene, false);
       }
     } else if (scene.gameData) {
       const stats = countMetaStats(scene);
       gachaMetaEl.textContent = `Eggs: ${stats.eggsInIncubator} | Vouchers: ${stats.vouchersRemaining} | Pool: ${stats.unlockedStarters}`;
+      if (waveChanged) {
+        void syncAccountWithDisk(scene, false);
+      }
     }
 
     const phaseName = phase.phaseName;

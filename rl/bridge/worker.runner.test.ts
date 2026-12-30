@@ -22,6 +22,7 @@ import {
   countMetaStats,
   type GachaMachineName,
   type MetaProgressionSnapshot,
+  mergeMetaProgressionSnapshots,
   restoreMetaProgression,
   runAutoGacha,
   snapshotMetaProgression,
@@ -542,6 +543,29 @@ class HeadlessPokeRogueSession {
     };
   }
 
+  private persistMetaProgression(): void {
+    const usePersistentAccount = Boolean(this.metaSavePath || this.autoGacha);
+    if (!usePersistentAccount || !this.initialized || !this.game?.scene?.gameData) {
+      return;
+    }
+    let currentSnap = snapshotMetaProgression(this.game.scene);
+    if (this.metaSavePath) {
+      try {
+        if (fs.existsSync(this.metaSavePath)) {
+          const diskSnap = JSON.parse(fs.readFileSync(this.metaSavePath, "utf8")) as MetaProgressionSnapshot;
+          currentSnap = mergeMetaProgressionSnapshots(diskSnap, currentSnap);
+        }
+        fs.mkdirSync(path.dirname(this.metaSavePath), { recursive: true });
+        const tmpPath = `${this.metaSavePath}.${process.pid}.tmp`;
+        fs.writeFileSync(tmpPath, JSON.stringify(currentSnap), "utf8");
+        fs.renameSync(tmpPath, this.metaSavePath);
+      } catch {
+        // ignore disk write issues
+      }
+    }
+    this.metaSnap = currentSnap;
+  }
+
   public async reset(req: RlResetRequest): Promise<RlStepResponse> {
     this.maxWave = req.max_wave ?? 20;
     this.maxBattleSteps = req.max_battle_steps ?? 60;
@@ -554,17 +578,9 @@ class HeadlessPokeRogueSession {
     this.episodeDone = false;
 
     // Persist meta-progression from previous episode before GameManager clears localStorage
-    if (this.autoGacha && this.initialized && this.game?.scene?.gameData) {
-      this.metaSnap = snapshotMetaProgression(this.game.scene);
-      if (this.metaSavePath) {
-        try {
-          fs.mkdirSync(path.dirname(this.metaSavePath), { recursive: true });
-          fs.writeFileSync(this.metaSavePath, JSON.stringify(this.metaSnap), "utf8");
-        } catch {
-          // ignore disk write issues
-        }
-      }
-    } else if (this.autoGacha && !this.metaSnap && this.metaSavePath && fs.existsSync(this.metaSavePath)) {
+    if (this.initialized) {
+      this.persistMetaProgression();
+    } else if (this.metaSavePath && fs.existsSync(this.metaSavePath)) {
       try {
         this.metaSnap = JSON.parse(fs.readFileSync(this.metaSavePath, "utf8")) as MetaProgressionSnapshot;
       } catch {
@@ -593,12 +609,14 @@ class HeadlessPokeRogueSession {
     this.shopPurchasesThisWave = 0;
 
     let eggsPulled = 0;
-    if (this.autoGacha) {
+    if (this.autoGacha || this.metaSnap) {
       if (this.metaSnap) {
         restoreMetaProgression(this.game.scene, this.metaSnap);
       }
-      const gachaReport = runAutoGacha(this.game.scene, this.gachaMachine);
-      eggsPulled = gachaReport.eggsPulled;
+      if (this.autoGacha) {
+        const gachaReport = runAutoGacha(this.game.scene, this.gachaMachine);
+        eggsPulled = gachaReport.eggsPulled;
+      }
 
       // Launch Classic using unlocked starters + unlocked Egg Moves (10-cost budget)
       await this.game.runToTitle();
@@ -727,6 +745,9 @@ class HeadlessPokeRogueSession {
 
     const { terminated, truncated, won, ctx } = await this.advanceToDecision();
     this.episodeDone = terminated || truncated;
+    if (this.episodeDone) {
+      this.persistMetaProgression();
+    }
 
     const currSnap = this.takeSnapshot();
     const reward = this.computeStepReward(currSnap, terminated, won, truncated, currentPhaseName, action);

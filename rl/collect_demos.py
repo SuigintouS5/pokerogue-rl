@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from env import DEFAULT_STARTERS, OBS_SHAPES, PokeRogueEnv
+from env import DEFAULT_ACCOUNT_PATH, DEFAULT_STARTERS, OBS_SHAPES, PokeRogueEnv
 
 
 def main() -> None:
@@ -20,18 +20,23 @@ def main() -> None:
     parser.add_argument("--steps", type=int, default=5000, help="Total expert transitions to collect")
     parser.add_argument("--max-wave", type=int, default=200, help="Target max wave per episode")
     parser.add_argument("--seed-start", type=int, default=2000, help="Starting RNG seed")
-    parser.add_argument("--auto-gacha", action="store_true", help="Enable Auto-Gacha & Auto-Candy progression")
+    parser.add_argument("--auto-gacha", action="store_true", default=True, help="Enable Auto-Gacha & Auto-Candy progression")
+    parser.add_argument("--no-auto-gacha", action="store_false", dest="auto_gacha")
+    parser.add_argument("--account-path", type=str, default=str(DEFAULT_ACCOUNT_PATH), help="Shared persistent account JSON")
+    parser.add_argument("--no-account", action="store_true", help="Disable persistent account save")
     parser.add_argument("--out", type=str, default="rl/demos/planner_demos.npz", help="Output .npz dataset path")
     args = parser.parse_args()
 
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    account_path = None if args.no_account else args.account_path
 
     env = PokeRogueEnv(
         starters=DEFAULT_STARTERS,
         max_wave=args.max_wave,
         max_battle_steps=80,
         auto_gacha=args.auto_gacha,
+        meta_save_path=account_path,
     )
 
     obs_buffers: dict[str, list[np.ndarray]] = {k: [] for k in OBS_SHAPES}
