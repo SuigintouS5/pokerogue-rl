@@ -67,8 +67,9 @@ class HeadlessPokeRogueSession {
   private retriesUsedOnWave = 0;
   private waveSnapIndex = 0;
   private waveStartSnap: any = null;
-  private bannedTurn1Actions = new Set<number>();
-  private turn1ActionTaken: number | null = null;
+  private bannedByTurn = new Map<number, Set<number>>();
+  private waveTurnActions: Array<{ turn: number; action: number; aliveBefore: number }> = [];
+  private waveTurnCounter = 0;
   private battleSteps = 0;
   private episodeSteps = 0;
   private shopPurchasesThisWave = 0;
@@ -369,14 +370,27 @@ class HeadlessPokeRogueSession {
 
       if (phaseName === "GameOverPhase" || phaseName === "TitlePhase" || phaseName === "EndCardPhase") {
         const won = phaseName === "EndCardPhase" || wave > this.maxWave;
-        // Smart Wave Retry: if enabled and we have retries left on this wave, ban the failing Turn-1 action
-        // and reload the wave start snapshot so Alpha-Beta tries the #2/#3 alternative line (shifts seeded RNG)!
+        // Smart Wave Retry: ban the action at the CRITICAL turning-point turn (where our Carry/party started collapsing,
+        // or Turn 1 if the collapse was immediate) so retries keep winning early turns and solve the Boss Ace!
         if (!won && phaseName === "GameOverPhase" && this.retriesUsedOnWave < this.maxRetries && this.waveStartSnap) {
-          if (this.turn1ActionTaken !== null) {
-            this.bannedTurn1Actions.add(this.turn1ActionTaken);
+          if (this.waveTurnActions.length > 0) {
+            // Find the earliest turn where our party lost a member (or fallback to Turn 1 / last turn)
+            let critIdx = 0;
+            const initialAlive = this.waveTurnActions[0].aliveBefore;
+            for (let k = 1; k < this.waveTurnActions.length; k++) {
+              if (this.waveTurnActions[k].aliveBefore < initialAlive) {
+                critIdx = Math.max(0, k - 1);
+                break;
+              }
+            }
+            const crit = this.waveTurnActions[critIdx];
+            const set = this.bannedByTurn.get(crit.turn) ?? new Set<number>();
+            set.add(crit.action);
+            this.bannedByTurn.set(crit.turn, set);
           }
           this.retriesUsedOnWave++;
-          this.turn1ActionTaken = null;
+          this.waveTurnActions = [];
+          this.waveTurnCounter = 0;
           this.battleSteps = 0;
           try {
             scene.reset();
@@ -550,8 +564,9 @@ class HeadlessPokeRogueSession {
           if (this.maxRetries > 0 && curWave !== this.waveSnapIndex && fieldIndex === 0) {
             this.waveSnapIndex = curWave;
             this.retriesUsedOnWave = 0;
-            this.bannedTurn1Actions.clear();
-            this.turn1ActionTaken = null;
+            this.bannedByTurn.clear();
+            this.waveTurnActions = [];
+            this.waveTurnCounter = 0;
             try {
               this.waveStartSnap = scene.gameData?.getSessionSaveData?.() ?? null;
             } catch {
@@ -731,8 +746,9 @@ class HeadlessPokeRogueSession {
     this.retriesUsedOnWave = 0;
     this.waveSnapIndex = 0;
     this.waveStartSnap = null;
-    this.bannedTurn1Actions.clear();
-    this.turn1ActionTaken = null;
+    this.bannedByTurn.clear();
+    this.waveTurnActions = [];
+    this.waveTurnCounter = 0;
     this.autoGacha = Boolean(req.auto_gacha);
     this.gachaMachine = req.gacha_machine ?? "move_up";
     this.metaSavePath = req.meta_save_path ?? null;
@@ -858,15 +874,19 @@ class HeadlessPokeRogueSession {
     const phase = this.game.scene.phaseManager.getCurrentPhase();
     const phaseName = phase?.phaseName ?? "";
     const fieldIndex = (phase as any)?.getFieldIndex?.() ?? (phase as any)?.fieldIndex ?? 0;
-    const isTurn1 = phaseName === "CommandPhase" && fieldIndex === 0 && this.turn1ActionTaken === null;
+    const isMainTurn = phaseName === "CommandPhase" && fieldIndex === 0;
+    const turnIdx = this.waveTurnCounter;
+    const bannedForTurn = isMainTurn ? this.bannedByTurn.get(turnIdx) : undefined;
     const plan = planOptimalAction(
       this.game.scene,
       phaseName,
       fieldIndex,
-      isTurn1 && this.bannedTurn1Actions.size > 0 ? this.bannedTurn1Actions : undefined,
+      bannedForTurn && bannedForTurn.size > 0 ? bannedForTurn : undefined,
     );
-    if (isTurn1) {
-      this.turn1ActionTaken = plan.action;
+    if (isMainTurn) {
+      const aliveBefore = (this.game.scene.getPlayerParty?.() ?? []).filter(p => p && !p.isFainted()).length;
+      this.waveTurnActions.push({ turn: turnIdx, action: plan.action, aliveBefore });
+      this.waveTurnCounter++;
     }
     const res = await this.step(plan.action);
     res.info.chosen_action = plan.action;

@@ -870,6 +870,7 @@ export function buildStartersFromUnlockedPool(
     }
 
     const carry = chosen[0];
+    const lowBstCount = chosen.filter(m => (m.species?.baseTotal ?? 300) < 470 && m.baseCost < 4).length;
     let bestIdx = -1;
     let bestSynergyScore = Number.NEGATIVE_INFINITY;
 
@@ -879,7 +880,17 @@ export function buildStartersFromUnlockedPool(
         continue;
       }
 
+      const isLowBstSupport = (c.species?.baseTotal ?? 300) < 470 && c.baseCost < 4;
+      // Cap low-BST support/shiny filler slots to at most 2 so late-game team has strong high-BST Co-Carries!
+      if (isLowBstSupport && lowBstCount >= 2 && remainingCost >= 3) {
+        continue;
+      }
+
       let score = c.carryScore * 0.55;
+      // Slot 1: strongly favor a high-BST Co-Carry (baseCost >= 4 or baseTotal >= 500) to share the Boss 115-200 load!
+      if (chosen.length === 1 && (c.baseCost >= 4 || (c.species?.baseTotal ?? 300) >= 500)) {
+        score += 45;
+      }
       if (c.hasPokerus && !teamHasPokerus) {
         // Scale PokéRus bonus inversely with starter cost so cheap 1-3 cost carriers are valued
         // without wasting half our 10-cost budget on an expensive awkward PokéRus mon.

@@ -408,9 +408,9 @@ function scoreRewardItem(
     score += lowPpNeeded ? 55 : 3;
   }
 
-  // X-Items are massive force multipliers right before Rival 145, Mega Rayquaza 195, and Eternatus 200!
+  // X-Items are massive 5-wave full-team force multipliers right before Evil Boss 115/165, Rival 145/195, E4 182-190, Eternatus 200!
   if (PRE_BOSS_X_WAVES.has(wave) && isCombatXItem(text)) {
-    score += 48;
+    score += 95;
   }
 
   // Low-priority temporary filler

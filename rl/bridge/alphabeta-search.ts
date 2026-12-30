@@ -41,6 +41,8 @@ interface SimMon {
   ability: string;
   passiveAbility: string;
   hasAirBalloon: boolean;
+  disguiseIntact: boolean;
+  isBladeForme: boolean;
   bossSegments: number;
   bossSegmentIndex: number;
   stats: [number, number, number, number, number, number]; // HP, ATK, DEF, SPATK, SPDEF, SPD
@@ -145,6 +147,25 @@ const TWO_TURN_CHARGE_MOVES = new Set([
 ]);
 
 const PSYSHOCK_MOVES = new Set(["psyshock", "psystrike", "secret sword"]);
+
+const DRAIN_MOVES = new Set([
+  "giga drain",
+  "drain punch",
+  "bitter blade",
+  "horn leech",
+  "parabolic charge",
+  "draining kiss",
+  "oblivion wing",
+  "matcha gotcha",
+  "leech life",
+  "mega drain",
+  "absorb",
+  "bouncy bubble",
+  "sappy seed",
+]);
+
+const SELF_SPATK_DROP2_MOVES = new Set(["draco meteor", "overheat", "leaf storm", "psycho boost", "fleur cannon"]);
+const SELF_DEF_DROP_MOVES = new Set(["close combat", "dragon ascent", "headlong rush", "armor cannon", "superpower"]);
 
 const RECOIL_MOVES = new Set([
   "flare blitz",
@@ -261,13 +282,33 @@ function stageMult(stage: number): number {
   return s >= 0 ? (2 + s) / 2 : 2 / (2 - s);
 }
 
-function effStat(mon: SimMon, stat: Stat): number {
-  let v = mon.stats[stat] * stageMult(mon.stages[stat] ?? 0);
+function effStat(mon: SimMon, stat: Stat, ignoreStages = false): number {
+  let base = mon.stats[stat];
+  // Aegislash Stance Change: Shield Forme (high Def/SpDef, low Atk/SpAtk) vs Blade Forme (swapped!)
+  if (hasAbility(mon, "stance change")) {
+    const hi = Math.max(mon.stats[Stat.ATK], mon.stats[Stat.DEF]);
+    const lo = Math.min(mon.stats[Stat.ATK], mon.stats[Stat.DEF]);
+    if (mon.isBladeForme) {
+      if (stat === Stat.ATK || stat === Stat.SPATK) {
+        base = hi;
+      } else if (stat === Stat.DEF || stat === Stat.SPDEF) {
+        base = lo;
+      }
+    } else if (stat === Stat.ATK || stat === Stat.SPATK) {
+      base = lo;
+    } else if (stat === Stat.DEF || stat === Stat.SPDEF) {
+      base = hi;
+    }
+  }
+  let v = base * (ignoreStages ? 1.0 : stageMult(mon.stages[stat] ?? 0));
   if (stat === Stat.SPD && mon.status === StatusEffect.PARALYSIS) {
     v *= 0.5;
   }
-  if (stat === Stat.ATK && mon.status === StatusEffect.BURN) {
+  if (stat === Stat.ATK && mon.status === StatusEffect.BURN && !hasAbility(mon, "guts")) {
     v *= 0.5;
+  }
+  if (stat === Stat.ATK && mon.status !== StatusEffect.NONE && hasAbility(mon, "guts")) {
+    v *= 1.5;
   }
   return Math.max(1, v);
 }
@@ -329,25 +370,43 @@ function calcDamage(
     return 0;
   }
 
+  // Disguise / Ice Face blocks the first hit!
+  if (
+    defender.disguiseIntact
+    && !hasAbility(attacker, "mold breaker")
+    && !hasAbility(attacker, "teravolt")
+    && !hasAbility(attacker, "turboblaze")
+    && (hasAbility(defender, "disguise")
+      || (hasAbility(defender, "ice face") && move.category === MoveCategory.PHYSICAL))
+  ) {
+    return 0;
+  }
+
+  const ignoreDefStages = hasAbility(attacker, "unaware");
+  const ignoreAtkStages = hasAbility(defender, "unaware");
+
   const isPhys = move.category === MoveCategory.PHYSICAL;
   let atk: number;
   if (move.lowerName === "body press") {
-    atk = effStat(attacker, Stat.DEF);
+    atk = effStat(attacker, Stat.DEF, ignoreAtkStages);
   } else if (move.lowerName === "foul play") {
-    atk = effStat(defender, Stat.ATK);
+    atk = effStat(defender, Stat.ATK, ignoreDefStages);
   } else {
-    atk = effStat(attacker, isPhys ? Stat.ATK : Stat.SPATK);
-    if (isPhys && (attacker.ability === "huge power" || attacker.ability === "pure power")) {
+    atk = effStat(attacker, isPhys ? Stat.ATK : Stat.SPATK, ignoreAtkStages);
+    if (isPhys && (hasAbility(attacker, "huge power") || hasAbility(attacker, "pure power"))) {
       atk *= 2.0;
     }
   }
   const def = PSYSHOCK_MOVES.has(move.lowerName)
-    ? effStat(defender, Stat.DEF)
-    : effStat(defender, isPhys ? Stat.DEF : Stat.SPDEF);
+    ? effStat(defender, Stat.DEF, ignoreDefStages)
+    : effStat(defender, isPhys ? Stat.DEF : Stat.SPDEF, ignoreDefStages);
 
   let power = move.power;
-  if (attacker.ability === "technician" && power <= 60) {
+  if (hasAbility(attacker, "technician") && power <= 60) {
     power *= 1.5;
+  }
+  if (hasAbility(attacker, "water bubble") && move.type === PokemonType.WATER) {
+    power *= 2.0;
   }
   // 2-turn charge moves give the opponent a free turn before firing (unless Sun for Solar Beam/Blade or Rain for Electro Shot)
   const isTwoTurn =
@@ -364,17 +423,57 @@ function calcDamage(
   }
 
   const hasStab = attacker.types.includes(move.type);
-  const stab = hasStab ? (attacker.ability === "adaptability" ? 2.0 : 1.5) : 1.0;
+  const stab = hasStab ? (hasAbility(attacker, "adaptability") ? 2.0 : 1.5) : 1.0;
   const wtMult = weatherTerrainMultiplier(move.type, weather, terrain, isGrounded(attacker), isGrounded(defender));
   if (wtMult <= 0) {
     return 0;
+  }
+
+  let specialMult = 1.0;
+  // Tinted Lens doubles resisted moves
+  if (hasAbility(attacker, "tinted lens") && eff < 1.0) {
+    specialMult *= 2.0;
+  }
+  // Defensive damage-halving abilities (Multiscale, Shadow Shield, Fur Coat, Ice Scales, Fluffy, Filter, Water Bubble)
+  const ignoreDefAb =
+    hasAbility(attacker, "mold breaker") || hasAbility(attacker, "teravolt") || hasAbility(attacker, "turboblaze");
+  if (!ignoreDefAb) {
+    if (
+      (hasAbility(defender, "multiscale") || hasAbility(defender, "shadow shield"))
+      && defender.hp >= defender.maxHp
+    ) {
+      specialMult *= 0.5;
+    }
+    if (hasAbility(defender, "fur coat") && isPhys) {
+      specialMult *= 0.5;
+    }
+    if (hasAbility(defender, "ice scales") && !isPhys) {
+      specialMult *= 0.5;
+    }
+    if (hasAbility(defender, "fluffy")) {
+      if (isPhys) {
+        specialMult *= 0.5;
+      }
+      if (move.type === PokemonType.FIRE) {
+        specialMult *= 2.0;
+      }
+    }
+    if (hasAbility(defender, "water bubble") && move.type === PokemonType.FIRE) {
+      specialMult *= 0.5;
+    }
+    if (
+      (hasAbility(defender, "filter") || hasAbility(defender, "solid rock") || hasAbility(defender, "prism armor"))
+      && eff >= 2.0
+    ) {
+      specialMult *= 0.75;
+    }
   }
 
   const base = (((2 * attacker.level) / 5 + 2) * power * (atk / def)) / 50 + 2;
   const typeBoostStacks = attacker.typeBoosts[move.type] ?? 0;
   const itemMult = typeBoostStacks > 0 ? 1 + 0.2 * typeBoostStacks : 1.0;
   const accMult = includeAccuracy ? getEffectiveAccuracy(attacker, move, defender, weather) : 1.0;
-  let dmg = base * stab * eff * wtMult * itemMult * 0.92 * accMult;
+  let dmg = base * stab * eff * wtMult * itemMult * specialMult * 0.92 * accMult;
 
   // Boss HP Shield Bar capping (Wave 10, 195, 200 Eternatus); Multi Lens breaks through extra bars!
   if (defender.bossSegments > 1 && defender.bossSegmentIndex >= 1 && attacker.multiLensStacks === 0) {
@@ -503,6 +602,12 @@ function snapshotMon(scene: BattleScene, mon: Pokemon, partyIndex: number, check
     }
   }
 
+  const disguiseIntact =
+    (ability === "disguise" || passiveAbility === "disguise" || ability === "ice face" || passiveAbility === "ice face")
+    && ((mon as any).formIndex ?? 0) === 0;
+  const isBladeForme =
+    (ability === "stance change" || passiveAbility === "stance change") && ((mon as any).formIndex ?? 0) === 1;
+
   return {
     partyIndex,
     name: mon.name ?? `Mon ${partyIndex + 1}`,
@@ -513,6 +618,8 @@ function snapshotMon(scene: BattleScene, mon: Pokemon, partyIndex: number, check
     ability,
     passiveAbility,
     hasAirBalloon,
+    disguiseIntact,
+    isBladeForme,
     bossSegments,
     bossSegmentIndex,
     stats: [
@@ -590,7 +697,23 @@ function applyMoveEffect(
   }
 
   if (move.category !== MoveCategory.STATUS && move.power > 0) {
+    if (hasAbility(attacker, "stance change")) {
+      attacker.isBladeForme = true;
+    }
+    const hadDisguise = defender.disguiseIntact;
     const dmg = calcDamage(attacker, move, defender, weather, terrain);
+    if (
+      hadDisguise
+      && dmg === 0
+      && (hasAbility(defender, "disguise")
+        || (hasAbility(defender, "ice face") && move.category === MoveCategory.PHYSICAL))
+    ) {
+      defender.disguiseIntact = false;
+      if (hasAbility(defender, "disguise")) {
+        defender.hp = Math.max(0, defender.hp - defender.maxHp * 0.125);
+      }
+      return;
+    }
     const actualDealt = Math.min(defender.hp, dmg);
     defender.hp = Math.max(0, defender.hp - dmg);
     if (defender.bossSegments > 1 && defender.hp > 0) {
@@ -600,34 +723,63 @@ function applyMoveEffect(
     if (
       RECOIL_MOVES.has(move.lowerName)
       && actualDealt > 0
-      && attacker.ability !== "rock head"
-      && attacker.ability !== "magic guard"
+      && !hasAbility(attacker, "rock head")
+      && !hasAbility(attacker, "magic guard")
     ) {
       attacker.hp = Math.max(0, attacker.hp - actualDealt * 0.33);
+    }
+    // Drain moves (Bitter Blade, Drain Punch, Giga Drain, Draining Kiss, Oblivion Wing...)
+    if (DRAIN_MOVES.has(move.lowerName) && actualDealt > 0 && attacker.hp > 0) {
+      const drainFrac = move.lowerName === "oblivion wing" || move.lowerName === "draining kiss" ? 0.75 : 0.5;
+      attacker.hp = Math.min(attacker.maxHp, attacker.hp + actualDealt * drainFrac);
     }
     if (attacker.shellBellStacks > 0 && actualDealt > 0 && attacker.hp > 0) {
       attacker.hp = Math.min(attacker.maxHp, attacker.hp + actualDealt * 0.125 * attacker.shellBellStacks);
     }
-    // Damaging tempo-boosting moves (huge for sweeping Gyms/Rivals/Wave 200!)
+    // Damaging tempo-boosting & self-debuffing moves (reversed if Contrary!)
+    const statSign = hasAbility(attacker, "contrary") ? -1 : 1;
     if (attacker.hp > 0 && actualDealt > 0) {
       const n = move.lowerName;
       if (n === "torch song") {
-        attacker.stages[Stat.SPATK] = clampStage(attacker.stages[Stat.SPATK] + 1);
+        attacker.stages[Stat.SPATK] = clampStage(attacker.stages[Stat.SPATK] + 1 * statSign);
       } else if (n === "power-up punch") {
-        attacker.stages[Stat.ATK] = clampStage(attacker.stages[Stat.ATK] + 1);
+        attacker.stages[Stat.ATK] = clampStage(attacker.stages[Stat.ATK] + 1 * statSign);
       } else if (n === "flame charge" || n === "trailblaze" || n === "aqua step" || n === "rapid spin") {
-        attacker.stages[Stat.SPD] = clampStage(attacker.stages[Stat.SPD] + 1);
+        attacker.stages[Stat.SPD] = clampStage(attacker.stages[Stat.SPD] + 1 * statSign);
+      } else if (SELF_SPATK_DROP2_MOVES.has(n)) {
+        attacker.stages[Stat.SPATK] = clampStage(attacker.stages[Stat.SPATK] - 2 * statSign);
+      } else if (SELF_DEF_DROP_MOVES.has(n)) {
+        attacker.stages[Stat.DEF] = clampStage(attacker.stages[Stat.DEF] - 1 * statSign);
+        attacker.stages[Stat.SPDEF] = clampStage(attacker.stages[Stat.SPDEF] - 1 * statSign);
+        if (n === "superpower") {
+          attacker.stages[Stat.ATK] = clampStage(attacker.stages[Stat.ATK] - 1 * statSign);
+        }
       }
     }
     if (defender.hp <= 0 && defender.reviverSeed) {
       defender.reviverSeed = false;
       defender.hp = defender.maxHp * 0.5;
     }
+    // On-KO snowball abilities (Moxie, Soul-Heart, Grim/Chilling Neigh, Beast Boost)
+    if (defender.hp <= 0 && attacker.hp > 0) {
+      if (hasAbility(attacker, "moxie") || hasAbility(attacker, "chilling neigh")) {
+        attacker.stages[Stat.ATK] = clampStage(attacker.stages[Stat.ATK] + 1 * statSign);
+      }
+      if (hasAbility(attacker, "soul-heart") || hasAbility(attacker, "grim neigh")) {
+        attacker.stages[Stat.SPATK] = clampStage(attacker.stages[Stat.SPATK] + 1 * statSign);
+      }
+      if (hasAbility(attacker, "beast boost")) {
+        const bestStat = attacker.stats[Stat.SPATK] > attacker.stats[Stat.ATK] ? Stat.SPATK : Stat.ATK;
+        attacker.stages[bestStat] = clampStage(attacker.stages[bestStat] + 1 * statSign);
+      }
+    }
     return;
   }
 
   const n = move.lowerName;
-  if (HEAL_MOVES.has(n)) {
+  if (n === "king's shield" && hasAbility(attacker, "stance change")) {
+    attacker.isBladeForme = false;
+  } else if (HEAL_MOVES.has(n)) {
     attacker.hp = Math.min(attacker.maxHp, attacker.hp + attacker.maxHp * 0.5);
   } else if (n === "swords dance") {
     attacker.stages[Stat.ATK] = clampStage(attacker.stages[Stat.ATK] + 2);
@@ -715,9 +867,22 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
   if (isPlayerSwitch) {
     const newSlot = pAction - ACTION_RANGES.SWITCH_START;
     if (newSlot >= 0 && newSlot < next.playerParty.length && next.playerParty[newSlot].hp > 0) {
+      // Regenerator heals +33% HP on switch-out!
+      if (hasAbility(pMon, "regenerator") && pMon.hp > 0) {
+        pMon.hp = Math.min(pMon.maxHp, pMon.hp + pMon.maxHp * 0.33);
+      }
       pMon.stages = [0, 0, 0, 0, 0, 0];
       next.pActive = newSlot;
       pMon = next.playerParty[next.pActive];
+      // Intimidate drops opponent's Atk on switch-in!
+      if (
+        hasAbility(pMon, "intimidate")
+        && eMon.hp > 0
+        && !hasAbility(eMon, "clear body")
+        && !hasAbility(eMon, "inner focus")
+      ) {
+        eMon.stages[Stat.ATK] = clampStage(eMon.stages[Stat.ATK] - 1);
+      }
     }
     // Enemy gets a free hit on the switched-in Pokemon
     if (eMove && eMon.hp > 0 && pMon.hp > 0 && eMon.status !== StatusEffect.SLEEP) {
