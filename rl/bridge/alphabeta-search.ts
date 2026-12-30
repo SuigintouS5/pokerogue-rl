@@ -754,6 +754,11 @@ function applyMoveEffect(
     const statSign = hasAbility(attacker, "contrary") ? -1 : 1;
     if (attacker.hp > 0 && actualDealt > 0) {
       const n = move.lowerName;
+      if (n === "sappy seed" && defender.hp > 0 && !defender.types.includes(PokemonType.GRASS)) {
+        defender.seeded = true;
+      } else if (n === "salt cure" && defender.hp > 0) {
+        defender.seeded = true;
+      }
       if (n === "torch song") {
         attacker.stages[Stat.SPATK] = clampStage(attacker.stages[Stat.SPATK] + 1 * statSign);
       } else if (n === "power-up punch") {
@@ -1145,6 +1150,10 @@ function getOrderedPlayerActions(
         tag = ` [~${Math.min(100, Math.round(ratio * 100))}%${accTag}]`;
       }
     } else if (HEAL_MOVES.has(mv.lowerName)) {
+      // Never spam Recover/Shore Up/Roost above 65% HP when a damaging move exists (prevents Horizon-Effect heal stalling!)
+      if (pMon.hp / pMon.maxHp >= 0.65 && hasDamagingOption) {
+        continue;
+      }
       hint = pMon.hp / pMon.maxHp < 0.5 ? 90 : -30;
     } else if (USEFUL_STATUS_MOVES.has(mv.lowerName)) {
       // Only consider setup/DoT/sleep when enemy is not already almost dead
@@ -1169,8 +1178,19 @@ function getOrderedPlayerActions(
         continue;
       }
       const bench = state.playerParty[i];
-      // Avoid switching into a critically injured mon (<35% HP)
+      // Avoid switching into a critically injured mon (<35% HP) or a 0-PP Struggle-only mon!
       if (bench.hp / bench.maxHp < 0.35) {
+        continue;
+      }
+      const benchHasUsableMove = bench.moves.some(
+        mv =>
+          mv.pp > 0
+          && (USEFUL_STATUS_MOVES.has(mv.lowerName)
+            || (mv.category !== MoveCategory.STATUS
+              && mv.power > 0
+              && calcDamage(bench, mv, eMon, state.weather, state.terrain) > 0)),
+      );
+      if (!benchHasUsableMove) {
         continue;
       }
       // Never voluntarily switch into a bench mon that gets OHKO'd on switch-in for 0 damage!

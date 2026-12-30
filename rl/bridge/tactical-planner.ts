@@ -2,6 +2,7 @@ import type { BattleScene } from "#app/battle-scene";
 import { allMoves } from "#data/data-lists";
 import { getTypeDamageMultiplier } from "#data/type";
 import { BattleType } from "#enums/battle-type";
+import { BattlerTagType } from "#enums/battler-tag-type";
 import { MoveCategory } from "#enums/move-category";
 import { PokeballType } from "#enums/pokeball";
 import { PokemonType } from "#enums/pokemon-type";
@@ -38,6 +39,11 @@ const HEAL_MOVES = new Set([
 ]);
 
 const BOSS_DOT_MOVES = new Set(["leech seed", "salt cure", "curse", "toxic", "will-o-wisp"]);
+const DAMAGING_BOSS_DOT_MOVES = new Set(["sappy seed", "salt cure"]);
+
+// Track Slot 0's chosen switch target on the current Double Battle turn so Slot 1 never switches to the same bench slot
+let lastDoubleField0SwitchKey = "";
+let lastDoubleField0SwitchPartyIdx = -1;
 
 const SETUP_MOVES = new Set([
   "swords dance",
@@ -404,7 +410,8 @@ function evaluateMonMatchup(mon: PlayerPokemon, enemies: EnemyPokemon[], include
   const mySpeed = getEffectiveStatValue(mon, Stat.SPD);
 
   let totalEnemyThreat = 0;
-  let bestOffenseScore = -50;
+  let bestOffenseScore = Number.NEGATIVE_INFINITY;
+  let hasUsableOffense = false;
 
   for (const enemy of aliveEnemies) {
     const threat = estimateEnemyMaxThreat(enemy, mon);
@@ -413,7 +420,7 @@ function evaluateMonMatchup(mon: PlayerPokemon, enemies: EnemyPokemon[], include
 
   // If switching in, we take 1 free enemy turn; reject switching into a >65% HP nuke
   if (includeSwitchInHit && totalEnemyThreat >= 0.65) {
-    return -180;
+    return -500;
   }
 
   const primaryEnemy = aliveEnemies[0];
@@ -429,6 +436,7 @@ function evaluateMonMatchup(mon: PlayerPokemon, enemies: EnemyPokemon[], include
     if (est.dmgRaw <= 0) {
       continue;
     }
+    hasUsableOffense = true;
 
     const goesFirst =
       (mv.priority ?? 0) > 0 || (mySpeed >= primaryThreat.enemySpeed && !primaryThreat.enemyHasPriority);
@@ -449,9 +457,71 @@ function evaluateMonMatchup(mon: PlayerPokemon, enemies: EnemyPokemon[], include
     }
   }
 
+  if (!hasUsableOffense) {
+    bestOffenseScore = -400;
+  }
+
   // Prefer healthier mons slightly (do NOT triple-subtract switch-in threat, it's already in hitsTaken!)
   return bestOffenseScore + myHpRatio * 12;
 }
+
+const RECHARGE_OR_CHARGE_MOVES = new Set([
+  "hyper beam",
+  "giga impact",
+  "blast burn",
+  "frenzy plant",
+  "hydro cannon",
+  "rock wrecker",
+  "roar of time",
+  "eternabeam",
+  "prismatic laser",
+  "meteor assault",
+  "solar beam",
+  "solar blade",
+  "sky attack",
+  "skull bash",
+  "razor wind",
+  "freeze shock",
+  "ice burn",
+  "fly",
+  "dig",
+  "dive",
+  "bounce",
+]);
+
+const LOCK_IN_MOVES = new Set(["outrage", "petal dance", "thrash", "raging fury"]);
+
+const SELF_KO_MOVES = new Set([
+  "explosion",
+  "self-destruct",
+  "misty explosion",
+  "memento",
+  "healing wish",
+  "lunar dance",
+  "final gambit",
+]);
+
+const HEAVY_SELF_DROP_MOVES = new Set(["draco meteor", "overheat", "leaf storm", "psycho boost", "fleur cannon"]);
+
+const UTILITY_DAMAGING_MOVES = new Set([
+  "sparkly swirl",
+  "bitter blade",
+  "drain punch",
+  "giga drain",
+  "draining kiss",
+  "oblivion wing",
+  "horn leech",
+  "parabolic charge",
+  "torch song",
+  "fiery dance",
+  "power-up punch",
+  "flame charge",
+  "trailblaze",
+  "aqua step",
+  "mist ball",
+  "luster purge",
+  "core enforcer",
+]);
 
 /**
  * Score a move for `LearnMovePhase` or starter Egg Move selection
@@ -462,22 +532,33 @@ export function scoreMoveForLearnset(mon: PlayerPokemon, move: any, existingMove
     return -100;
   }
   const name = String(move.name ?? "").toLowerCase();
+  if (SELF_KO_MOVES.has(name)) {
+    return -200;
+  }
+
   const monTypes = mon.getTypes?.() ?? [];
-  const stab = monTypes.includes(move.type) ? 1.45 : 1.0;
+  const stab = monTypes.includes(move.type) ? 1.4 : 1.0;
   const acc = move.accuracy > 0 ? Math.min(1, move.accuracy / 100) : 1.0;
 
   if (move.category === MoveCategory.STATUS) {
+    // Only keep 1 setup / 1 heal / 1 DoT move so we don't lose attack coverage
+    const alreadyHasSetup = existingMoves.some(
+      em => em && em !== move && SETUP_MOVES.has(String(em.name ?? "").toLowerCase()),
+    );
+    const alreadyHasHeal = existingMoves.some(
+      em => em && em !== move && HEAL_MOVES.has(String(em.name ?? "").toLowerCase()),
+    );
     if (SETUP_MOVES.has(name)) {
-      return 125;
+      return alreadyHasSetup ? 40 : 128;
     }
     if (BOSS_DOT_MOVES.has(name)) {
-      return 118;
+      return 122;
     }
     if (HEAL_MOVES.has(name)) {
-      return 112;
+      return alreadyHasHeal ? 35 : 115;
     }
     if (SLEEP_MOVES.has(name)) {
-      return 102;
+      return 105;
     }
     if (name === "stealth rock" || name === "spikes" || name === "thunder wave" || name === "glare") {
       return 68;
@@ -494,16 +575,42 @@ export function scoreMoveForLearnset(mon: PlayerPokemon, move: any, existingMove
       ? atk / Math.max(1, (atk + spatk) / 2)
       : spatk / Math.max(1, (atk + spatk) / 2);
 
-  const power = move.power ?? 0;
+  let effectivePower = move.power ?? 0;
+  // Recharge/2-turn moves (Hyper Beam, Giga Impact, Solar Beam) halve DPS and give Trainers a free KO turn!
+  if (RECHARGE_OR_CHARGE_MOVES.has(name)) {
+    effectivePower *= 0.55;
+  }
+  // Lock-in + confusion moves (Outrage, Thrash) trap you against Fairy/Steel switch-ins!
+  if (LOCK_IN_MOVES.has(name)) {
+    effectivePower *= 0.72;
+  }
+  // Heavy -2 SpAtk drop moves (Leaf Storm, Overheat, Draco Meteor) hurt multi-mon Trainer sweeps
+  if (HEAVY_SELF_DROP_MOVES.has(name)) {
+    effectivePower *= 0.85;
+  }
+
   const priorityBonus = (move.priority ?? 0) > 0 ? 18 : 0;
-  // Reward type coverage (slight penalty if another move already has the exact same type & higher power)
+  const bossDotBonus = DAMAGING_BOSS_DOT_MOVES.has(name) ? 60 : 0;
+  const utilityBonus = UTILITY_DAMAGING_MOVES.has(name) ? 20 : 0;
+  // Strongly reward diverse type coverage (avoid stacking 2 Dragon or 2 Fire moves and dropping Fire/Fairy coverage!)
   const duplicateTypePenalty = existingMoves.some(
-    em => em && em !== move && em.category !== MoveCategory.STATUS && em.type === move.type && (em.power ?? 0) >= power,
+    em =>
+      em
+      && em !== move
+      && em.category !== MoveCategory.STATUS
+      && em.type === move.type
+      && (em.power ?? 0) >= (move.power ?? 0),
   )
-    ? -15
+    ? -35
     : 0;
 
-  return power * stab * acc * Math.max(0.65, Math.min(1.35, statFit)) + priorityBonus + duplicateTypePenalty;
+  return (
+    effectivePower * stab * acc * Math.max(0.45, Math.min(1.35, statFit))
+    + priorityBonus
+    + bossDotBonus
+    + utilityBonus
+    + duplicateTypePenalty
+  );
 }
 
 /**
@@ -691,17 +798,31 @@ export function planOptimalAction(
           if (move.category === MoveCategory.STATUS) {
             let statusScore = -35; // default discourage useless status spam (Growl/Tail Whip)
             const isBoss = Boolean((target as any).isBoss?.());
+            const alreadySeeded = Boolean((target as any).getTag?.(BattlerTagType.SEEDED));
+            const alreadyCursed = Boolean((target as any).getTag?.(BattlerTagType.CURSED));
+            const targetIsGrass = (target.getTypes?.() ?? []).includes(PokemonType.GRASS);
+            const atkStage = actingMon.getStatStage?.(Stat.ATK) ?? 0;
+            const spatkStage = actingMon.getStatStage?.(Stat.SPATK) ?? 0;
             if (HEAL_MOVES.has(lowerName)) {
               statusScore = myHpRatio < 0.45 && totalThreatCurHp < 0.55 ? 85 : -40;
             } else if (
               BOSS_DOT_MOVES.has(lowerName)
               && (isBoss || target.hp / Math.max(1, target.getMaxHp?.() ?? 1) > 0.6)
             ) {
-              statusScore = isBoss ? 88 : 15;
+              const blockedByExisting =
+                (lowerName === "leech seed" && (alreadySeeded || targetIsGrass))
+                || (lowerName === "curse" && alreadyCursed)
+                || ((lowerName === "toxic" || lowerName === "will-o-wisp") && Boolean(target.status?.effect));
+              statusScore = blockedByExisting ? -60 : isBoss ? 120 : 15;
             } else if (SLEEP_MOVES.has(lowerName) && !target.status?.effect) {
               statusScore = isBoss ? 82 : 25;
-            } else if (SETUP_MOVES.has(lowerName) && myHpRatio > 0.7 && totalThreatCurHp < 0.35) {
-              statusScore = isBoss ? 80 : 35;
+            } else if (
+              SETUP_MOVES.has(lowerName)
+              && myHpRatio > 0.7
+              && totalThreatCurHp < 0.35
+              && Math.max(atkStage, spatkStage) < 2
+            ) {
+              statusScore = isBoss ? 40 : 35;
             }
             candidates.push({
               action: baseOffset + i,
@@ -808,11 +929,26 @@ export function planOptimalAction(
             }
           }
 
+          // Multi-bar Boss DoT damaging moves (Sappy Seed -> Leech Seed, Salt Cure -> 1/8 or 1/4 max HP per turn!)
+          let dotTag = "";
+          if (DAMAGING_BOSS_DOT_MOVES.has(lowerName) && (target as any).isBoss?.()) {
+            const alreadySeeded = Boolean((target as any).getTag?.(BattlerTagType.SEEDED));
+            const alreadySaltCured = Boolean((target as any).getTag?.(BattlerTagType.SALT_CURED));
+            const targetIsGrass = (target.getTypes?.() ?? []).includes(PokemonType.GRASS);
+            if (
+              (lowerName === "sappy seed" && !alreadySeeded && !targetIsGrass)
+              || (lowerName === "salt cure" && !alreadySaltCured)
+            ) {
+              score += 140;
+              dotTag = " [Boss DoT]";
+            }
+          }
+
           const ohkoTag = isReliableOhko ? (goesFirst ? " [OHKO 0-DMG]" : " [OHKO]") : ` [~${expectedPct}%]`;
           candidates.push({
             action: baseOffset + i,
             score,
-            label: `${moveName}${tag}${ohkoTag}${allyWarnTag}`,
+            label: `${moveName}${tag}${ohkoTag}${dotTag}${allyWarnTag}`,
           });
         }
       }
@@ -821,10 +957,17 @@ export function planOptimalAction(
         candidates.push({ action: ACTION_RANGES.MOVE_T0_START, score: 0, label: "Struggle" });
       }
 
-      // 2. Score switching to each healthy bench Pokemon (only worth it if significantly better than staying in!)
+      // 2. Score switching to each healthy bench Pokemon using apples-to-apples matchup comparison
+      //    (prevents Double-Battle / Wave 200 Eternamax switch ping-pong loops!)
       const canSwitch = actingMon.canSwitch?.() ?? true;
       const battlerCount = battle?.getBattlerCount?.() ?? 1;
       const currentStayBest = candidates.reduce((m, c) => Math.max(m, c.score), -999);
+      const stayMatchup = evaluateMonMatchup(actingMon, aliveEnemies, false);
+      const isMultiBarBoss = aliveEnemies.some(
+        e => Boolean((e as any).isBoss?.()) && ((e as any).bossSegments ?? 1) >= 2,
+      );
+      const switchMargin = isMultiBarBoss ? 65 : 40;
+      const turnKey = `${battle?.waveIndex ?? 0}:${battle?.turn ?? 0}`;
 
       if (canSwitch && currentStayBest < 175) {
         for (let i = battlerCount; i < party.length && i < 6; i++) {
@@ -832,7 +975,14 @@ export function planOptimalAction(
           if (!bench || bench.isFainted() || bench.isOnField?.()) {
             continue;
           }
-          const switchScore = evaluateMonMatchup(bench, aliveEnemies, true) - 18; // switching costs momentum
+          // In Double Battle, never let Slot 1 switch into the exact same bench slot Slot 0 already chose this turn
+          if (fieldIndex === 1 && lastDoubleField0SwitchKey === turnKey && lastDoubleField0SwitchPartyIdx === i) {
+            continue;
+          }
+          const benchMatchup = evaluateMonMatchup(bench, aliveEnemies, true);
+          const switchGain = benchMatchup - stayMatchup - switchMargin;
+          // Map switchGain relative to currentStayBest so switching ONLY wins when bench is strictly better by switchMargin!
+          const switchScore = currentStayBest + switchGain;
           candidates.push({
             action: ACTION_RANGES.SWITCH_START + i,
             score: switchScore,
@@ -940,6 +1090,21 @@ export function planOptimalAction(
   const maxS = top3[0].score;
   const exps = top3.map(c => Math.exp((c.score - maxS) / 25));
   const sumExp = exps.reduce((a, b) => a + b, 0) || 1;
+
+  // Record Slot 0's switch target in Double Battles so Slot 1 won't double-select the same bench Pokemon
+  if (phaseName === "CommandPhase" && battle?.double) {
+    const fieldIndex = (scene.phaseManager.getCurrentPhase() as any)?.fieldIndex ?? 0;
+    const turnKey = `${battle?.waveIndex ?? 0}:${battle?.turn ?? 0}`;
+    if (fieldIndex === 0) {
+      if (top3[0].action >= ACTION_RANGES.SWITCH_START && top3[0].action < ACTION_RANGES.SWITCH_START + 6) {
+        lastDoubleField0SwitchKey = turnKey;
+        lastDoubleField0SwitchPartyIdx = top3[0].action - ACTION_RANGES.SWITCH_START;
+      } else {
+        lastDoubleField0SwitchKey = turnKey;
+        lastDoubleField0SwitchPartyIdx = -1;
+      }
+    }
+  }
 
   return {
     action: top3[0].action,
