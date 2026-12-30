@@ -270,7 +270,8 @@ export function pickBestBiomeOptionIndex(scene: BattleScene, options: Array<{ la
   return bestIdx;
 }
 
-function hasLowPpOnCarry(aliveMons: PlayerPokemon[]): boolean {
+function hasLowPpOnCarry(aliveMons: PlayerPokemon[], wave = 1): boolean {
+  const isEndgamePreBoss = wave === 194 || wave === 199;
   for (const mon of aliveMons.slice(0, 2)) {
     for (const pm of mon.getMoveset?.() ?? []) {
       const mv = pm?.getMove?.();
@@ -279,7 +280,11 @@ function hasLowPpOnCarry(aliveMons: PlayerPokemon[]): boolean {
       }
       const maxPp = Math.max(1, pm.getMovePp?.() ?? mv.pp ?? 1);
       const curPp = Math.max(0, maxPp - (pm.ppUsed ?? 0));
-      if (curPp / maxPp < 0.3) {
+      // Before Wave 195 Mega Rayquaza & Wave 200 Eternatus, top up ANY missing PP on low-PP nukes (Dragon Energy 5 PP!)
+      if (isEndgamePreBoss && maxPp <= 10 && curPp < maxPp) {
+        return true;
+      }
+      if (curPp / maxPp < 0.35) {
         return true;
       }
     }
@@ -567,7 +572,7 @@ export function pickSmartShopAction(
   const needHeal = upcomingMajorFight
     ? aliveMons.some(p => p.hp / Math.max(1, p.getMaxHp?.() ?? 1) < healThreshold) || leadHpRatio < leadThreshold
     : leadHpRatio < leadThreshold || (aliveMons.length <= 2 && minHpRatio < 0.5);
-  const lowPpNeeded = hasLowPpOnCarry(aliveMons);
+  const lowPpNeeded = hasLowPpOnCarry(aliveMons, wave);
 
   // 1 & 2. Buy Cost-Efficient Revive, Heal, PP Restore, or Pre-Boss X-Items from Shop
   // Scan ALL shopOpts (0..shopOpts.length-1) so Revive, Max Revive, and Sacred Ash at slots 6+ are NEVER missed!

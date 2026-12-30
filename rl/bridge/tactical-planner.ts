@@ -820,7 +820,8 @@ export function planOptimalAction(
           const isCatchable = (target as any).isCatchable?.() !== false;
           const counts = scene.pokeballCounts ?? {};
           const wave = battle.waveIndex ?? 1;
-          if (isCatchable && (counts[PokeballType.MASTER_BALL] ?? 0) > 0 && isBoss && wave >= 100) {
+          const bossLastBar = !isBoss || ((target as any).bossSegmentIndex ?? 0) === 0;
+          if (isCatchable && bossLastBar && (counts[PokeballType.MASTER_BALL] ?? 0) > 0 && isBoss && wave >= 100) {
             const targetBase = target === enemy1 ? ACTION_RANGES.BALL_T1_START : ACTION_RANGES.BALL_T0_START;
             return {
               action: targetBase + 4,

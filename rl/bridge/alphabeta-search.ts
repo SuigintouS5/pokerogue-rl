@@ -2112,16 +2112,41 @@ function evaluateDoubleState(state: DoubleSimState): number {
   }
 
   let bossDotBonus = 0;
+  let hasMultiBarBoss = false;
   for (const s of state.eSlots) {
     if (s >= 0 && state.enemyParty[s].hp > 0 && state.enemyParty[s].bossSegments > 1) {
+      hasMultiBarBoss = true;
       const e = state.enemyParty[s];
       bossDotBonus +=
         (e.seeded ? 420 : 0) + (e.status === StatusEffect.BURN ? 200 : 0) + (e.status === StatusEffect.SLEEP ? 180 : 0);
     }
   }
 
+  // Value offensive setup stages (Nasty Plot / Calm Mind / Swords Dance) in Double Battles, especially vs 250-Def Eternamax!
+  let setupBonus = 0;
+  for (const s of state.pSlots) {
+    if (s >= 0) {
+      const m = state.playerParty[s];
+      if (m.hp > 0 && m.hp / m.maxHp > 0.5) {
+        const mult = hasMultiBarBoss ? 2.4 : 1.4;
+        setupBonus +=
+          (Math.min(4, Math.max(0, m.stages[Stat.ATK])) * 38
+            + Math.min(4, Math.max(0, m.stages[Stat.SPATK])) * 38
+            + Math.min(2, Math.max(0, m.stages[Stat.SPD])) * 24)
+          * mult;
+      }
+    }
+  }
+
   return (
-    pHpSum * 420 + pAlive * 260 - eHpSum * 620 - eAlive * 540 + bossDotBonus - state.turns * 40 - state.ppSpent * 4
+    pHpSum * 420
+    + pAlive * 260
+    - eHpSum * 620
+    - eAlive * 540
+    + setupBonus
+    + bossDotBonus
+    - state.turns * 40
+    - state.ppSpent * 4
   );
 }
 
