@@ -1,6 +1,7 @@
 import type { BattleScene } from "#app/battle-scene";
 import { TerrainType } from "#data/terrain";
 import { getTypeDamageMultiplier } from "#data/type";
+import { BattlerTagType } from "#enums/battler-tag-type";
 import { MoveCategory } from "#enums/move-category";
 import { PokemonType } from "#enums/pokemon-type";
 import { Stat } from "#enums/stat";
@@ -43,6 +44,7 @@ interface SimMon {
   hasAirBalloon: boolean;
   disguiseIntact: boolean;
   isBladeForme: boolean;
+  semiInvulnerable: boolean;
   bossSegments: number;
   bossSegmentIndex: number;
   stats: [number, number, number, number, number, number]; // HP, ATK, DEF, SPATK, SPDEF, SPD
@@ -370,6 +372,11 @@ function calcDamage(
     return 0;
   }
 
+  // Semi-invulnerable target (Fly, Bounce, Dig, Dive, Phantom Force) dodges normal moves this turn!
+  if (defender.semiInvulnerable && !hasAbility(attacker, "no guard")) {
+    return 0;
+  }
+
   // Disguise / Ice Face blocks the first hit!
   if (
     defender.disguiseIntact
@@ -607,6 +614,12 @@ function snapshotMon(scene: BattleScene, mon: Pokemon, partyIndex: number, check
     && ((mon as any).formIndex ?? 0) === 0;
   const isBladeForme =
     (ability === "stance change" || passiveAbility === "stance change") && ((mon as any).formIndex ?? 0) === 1;
+  const semiInvulnerable = Boolean(
+    (mon as any).getTag?.(BattlerTagType.FLYING)
+      || (mon as any).getTag?.(BattlerTagType.UNDERGROUND)
+      || (mon as any).getTag?.(BattlerTagType.UNDERWATER)
+      || (mon as any).getTag?.(BattlerTagType.HIDDEN),
+  );
 
   return {
     partyIndex,
@@ -620,6 +633,7 @@ function snapshotMon(scene: BattleScene, mon: Pokemon, partyIndex: number, check
     hasAirBalloon,
     disguiseIntact,
     isBladeForme,
+    semiInvulnerable,
     bossSegments,
     bossSegmentIndex,
     stats: [
@@ -920,6 +934,12 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
       }
       executePlayerMove();
     }
+  }
+
+  // Clear 1-turn semi-invulnerable state after enemy attacks
+  if (pMon.hp > 0 && eMon.hp > 0) {
+    eMon.semiInvulnerable = false;
+    pMon.semiInvulnerable = false;
   }
 
   // End-of-turn residual damage & healing (Leech Seed, Burn, Poison, Leftovers)

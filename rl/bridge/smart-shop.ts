@@ -302,7 +302,7 @@ function isCombatXItem(text: string): boolean {
 
 function scoreRewardItem(
   opt: ModifierTypeOption,
-  anyFainted: boolean,
+  faintedCount: number,
   avgHpRatio: number,
   leadHpRatio: number,
   minHpRatio: number,
@@ -415,7 +415,7 @@ function scoreRewardItem(
 
   // Situational healing / revive (strongly prioritize survival when Carry or team is low HP, especially before Rival/Boss!)
   if (text.includes("sacred_ash") || text.includes("revive")) {
-    score += anyFainted ? 90 : -15;
+    score += faintedCount >= 2 ? 130 : faintedCount === 1 ? 95 : -15;
   } else if (
     text.includes("full_restore")
     || text.includes("full restore")
@@ -479,7 +479,8 @@ export function pickSmartShopAction(
     ? getPlayerShopModifierTypeOptionsForWave(battle.waveIndex, scene.getWaveMoneyAmount?.(1) ?? 0)
     : [];
 
-  const anyFainted = party.some(p => p && p.isFainted());
+  const faintedCount = party.filter(p => p && p.isFainted()).length;
+  const anyFainted = faintedCount > 0;
   const aliveMons = party.filter(p => p && !p.isFainted());
   const avgHpRatio =
     aliveMons.length > 0
@@ -617,7 +618,7 @@ export function pickSmartShopAction(
     }
     const score = scoreRewardItem(
       opt,
-      anyFainted,
+      faintedCount,
       avgHpRatio,
       leadHpRatio,
       minHpRatio,
