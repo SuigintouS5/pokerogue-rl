@@ -1040,6 +1040,11 @@ export function planOptimalAction(
             }
           }
 
+          // Double Battle: Recharge/2-turn moves (Eternabeam, Hyper Beam, Giga Impact) leave Carry helpless for a free KO!
+          if (RECHARGE_OR_CHARGE_MOVES.has(lowerName) && !isReliableOhko) {
+            score -= 95;
+          }
+
           // Multi-bar Boss DoT damaging moves (Sappy Seed -> Leech Seed, Salt Cure -> 1/8 or 1/4 max HP per turn!)
           let dotTag = "";
           if (DAMAGING_BOSS_DOT_MOVES.has(lowerName) && (target as any).isBoss?.()) {

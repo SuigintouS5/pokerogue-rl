@@ -129,6 +129,19 @@ const MULTI_HIT_MOVES = new Set([
   "population bomb",
 ]);
 
+const RECHARGE_MOVES = new Set([
+  "eternabeam",
+  "hyper beam",
+  "giga impact",
+  "blast burn",
+  "frenzy plant",
+  "hydro cannon",
+  "rock wrecker",
+  "roar of time",
+  "prismatic laser",
+  "meteor assault",
+]);
+
 const TWO_TURN_CHARGE_MOVES = new Set([
   "sky attack",
   "razor wind",
@@ -938,6 +951,21 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
         applyMoveEffect(eMon, eMove, pMon, next.weather, next.terrain);
       }
       executePlayerMove();
+    }
+
+    // Recharge moves (Eternabeam, Hyper Beam, Giga Impact...): if the battle is NOT over after the hit,
+    // the player loses the entire next turn recharging and eats a FREE enemy attack!
+    if (pMove && !forcePlayerMiss && RECHARGE_MOVES.has(pMove.lowerName) && pMon.hp > 0) {
+      const enemyStillHasMons = eMon.hp > 0 || next.enemyParty.some((m, idx) => idx !== next.eActive && m.hp > 0);
+      if (enemyStillHasMons) {
+        next.turns += 1;
+        if (eMove && eMon.hp > 0 && eMon.status !== StatusEffect.SLEEP) {
+          applyMoveEffect(eMon, eMove, pMon, next.weather, next.terrain);
+        } else {
+          // Even if eMon fainted, the next trainer mon comes in and gets a free turn on the recharging Carry
+          pMon.hp = Math.max(0, pMon.hp - pMon.maxHp * 0.45);
+        }
+      }
     }
   }
 
