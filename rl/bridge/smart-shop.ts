@@ -185,6 +185,41 @@ export function pickBestPartyTargetForItem(
   return bestIdx;
 }
 
+/**
+ * Pick the best move index on `mon` for `PartyUiMode.MOVE_MODIFIER` (PP Up / PP Max / Ether / Max Ether):
+ * Strongly prioritizes high-power damaging nukes with the LOWEST max PP (e.g., 5-PP Dragon Energy / Fusion Flare / Mist Ball)
+ * instead of blindly clicking Move 1!
+ */
+export function pickBestMoveIndexForModifier(
+  mon: PlayerPokemon | undefined,
+  moveFilter?: (move: any) => string | null,
+): number {
+  const moves = mon?.getMoveset?.() ?? [];
+  let bestIdx = 0;
+  let bestScore = Number.NEGATIVE_INFINITY;
+  for (let m = 0; m < moves.length; m++) {
+    const pm = moves[m];
+    if (!pm) {
+      continue;
+    }
+    if (typeof moveFilter === "function" && moveFilter(pm) !== null) {
+      continue;
+    }
+    const mv = pm.getMove?.();
+    const maxPp = Math.max(1, pm.getMovePp?.() ?? mv?.pp ?? 15);
+    const ppUsed = pm.ppUsed ?? 0;
+    const isDamaging = Boolean(mv && mv.category !== MoveCategory.STATUS && (mv.power ?? 0) > 0);
+    const power = mv?.power ?? 0;
+    // Prioritize low-PP high-power nukes (5 PP -> +150, 10 PP -> +100, 15 PP -> +50), plus missing PP for Ethers
+    const score = (isDamaging ? 100 + power * 0.5 : 10) + Math.max(0, 20 - maxPp) * 10 + ppUsed * 8;
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = m;
+    }
+  }
+  return bestIdx;
+}
+
 const BIOME_DOMINANT_TYPES: Array<{ keywords: string[]; types: PokemonType[] }> = [
   { keywords: ["fairy", "tiên"], types: [PokemonType.FAIRY] },
   { keywords: ["snow", "ice", "tuyết", "băng"], types: [PokemonType.ICE] },
@@ -449,6 +484,23 @@ function scoreRewardItem(
     score += 52;
   } else if (text.includes("rare_candy") || text.includes("rare candy")) {
     score += 42;
+  }
+
+  // PP Up & PP Max: huge permanent value for low-PP Carry nukes (Dragon Energy 5->8 PP, Fusion Flare 5->8 PP, Core Enforcer 10->16 PP!)
+  const isPpMax = text.includes("pp_max") || text.includes("pp max");
+  const isPpUp = !isPpMax && (text.includes("pp_up") || text.includes("pp up"));
+  if (isPpMax || isPpUp) {
+    const carryNeedsPpUpgrade = (carry?.getMoveset?.() ?? []).some(pm => {
+      const mv = pm?.getMove?.();
+      const basePp = mv?.pp ?? 15;
+      const ppUpCount = (pm as any)?.ppUp ?? 0;
+      return mv && mv.category !== MoveCategory.STATUS && (mv.power ?? 0) > 0 && basePp <= 10 && ppUpCount < 3;
+    });
+    if (isPpMax) {
+      score += carryNeedsPpUpgrade ? 60 : 34;
+    } else {
+      score += carryNeedsPpUpgrade ? 44 : 22;
+    }
   }
 
   // Vitamins & permanent held damage/stat items (stacking Type Boosters & Vitamins carries Wave 100-200!)

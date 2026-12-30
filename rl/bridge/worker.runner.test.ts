@@ -32,6 +32,7 @@ import { ACTION_COUNT, ACTION_RANGES, type RlRequest, type RlResetRequest, type 
 import {
   executeSmartShopDecision,
   pickBestBiomeOptionIndex,
+  pickBestMoveIndexForModifier,
   pickBestPartyTargetForItem,
   pickSmartShopAction,
   pickWeakestPartySlotToRelease,
@@ -216,15 +217,7 @@ class HeadlessPokeRogueSession {
         if (partyUiMode === PartyUiMode.TM_MODIFIER) {
           opt = PartyOption.TEACH;
         } else if (partyUiMode === PartyUiMode.MOVE_MODIFIER || partyUiMode === PartyUiMode.REMEMBER_MOVE_MODIFIER) {
-          const moveFilter = partyHandler?.moveSelectFilter;
-          const moves = party[bestIdx]?.getMoveset?.() ?? [];
-          let moveIdx = 0;
-          for (let m = 0; m < moves.length; m++) {
-            if (typeof moveFilter !== "function" || moveFilter(moves[m]) === null) {
-              moveIdx = m;
-              break;
-            }
-          }
+          const moveIdx = pickBestMoveIndexForModifier(party[bestIdx], partyHandler?.moveSelectFilter);
           opt = PartyOption.MOVE_1 + moveIdx;
         } else if (party[bestIdx]?.isFainted?.()) {
           opt = PartyOption.REVIVE;
