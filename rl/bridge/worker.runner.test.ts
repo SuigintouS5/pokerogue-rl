@@ -367,7 +367,7 @@ class HeadlessPokeRogueSession {
       }
 
       if (phaseName === "GameOverPhase" || phaseName === "TitlePhase" || phaseName === "EndCardPhase") {
-        const won = phaseName === "EndCardPhase" || wave > this.maxWave;
+        const won = phaseName === "EndCardPhase" || wave > this.maxWave || Boolean((phase as any)?.isVictory);
         // Hybrid 2-Stage Best-Branch Retry:
         // - Retries 1..3: ban Turn-1 action to explore 3 completely different openings & seeded RNG trajectories.
         // - Retries 4..5: lock in the closest-to-winning Turn-1 opening and ban its critical mid-fight turning point!
@@ -440,7 +440,12 @@ class HeadlessPokeRogueSession {
           terminated: true,
           truncated: false,
           won,
-          ctx: { phaseName, fieldIndex: 0, battleSteps: this.battleSteps, maxWave: this.maxWave },
+          ctx: {
+            phaseName: won ? "Victory" : phaseName,
+            fieldIndex: 0,
+            battleSteps: this.battleSteps,
+            maxWave: this.maxWave,
+          },
         };
       }
 
