@@ -56,6 +56,18 @@ export function executeAction(scene: BattleScene, actionId: number): ActionExecu
             return { executed: true, preferredTarget };
           }
         }
+        // If spread/multi-target move in a double battle (e.g. Bulldoze, Earthquake, Astral Barrage),
+        // pass all moveTargets directly so browser UI never stalls waiting on TARGET_SELECT!
+        if (moveTargets.multiple && moveTargets.targets.length > 0) {
+          const ok = cmdPhase.handleCommand(Command.FIGHT, moveIdx, MoveUseMode.NORMAL, {
+            move: pm.moveId,
+            targets: moveTargets.targets,
+            useMode: MoveUseMode.NORMAL,
+          });
+          if (ok) {
+            return { executed: true, preferredTarget };
+          }
+        }
       }
 
       const ok = cmdPhase.handleCommand(Command.FIGHT, moveIdx);

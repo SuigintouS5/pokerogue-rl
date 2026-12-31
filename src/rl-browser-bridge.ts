@@ -427,6 +427,12 @@ export function installRlBrowserBridge(): void {
       return;
     }
 
+    // Auto-confirm TARGET_SELECT in Double Battles (e.g. spread moves like Bulldoze / Earthquake / Astral Barrage)
+    if (uiMode === UiMode.TARGET_SELECT) {
+      scene.ui?.processInput(Button.ACTION);
+      return;
+    }
+
     // Auto-advance simple message prompts when RL is active
     if (uiMode === UiMode.MESSAGE) {
       const msgHandler = scene.ui.handlers[UiMode.MESSAGE] as any;
