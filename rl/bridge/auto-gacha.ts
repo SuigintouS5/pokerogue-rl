@@ -933,10 +933,13 @@ export function buildStartersFromUnlockedPool(
   const remainingPool = [...candidates];
   let remainingCost = maxCost;
 
-  // 1. Slot 0: Pick the strongest Primary Carry
+  // 1. Slot 0: Pick the strongest Primary Carry (or honor RL_LEAD_SPECIES for controlled A/B Carry benchmarks)
   if (remainingPool.length > 0) {
     remainingPool.sort((a, b) => b.carryScore - a.carryScore);
-    const leadIdx = remainingPool.findIndex(c => c.cost <= remainingCost);
+    const forcedLeadId = Number(globalThis?.process?.env?.RL_LEAD_SPECIES ?? 0);
+    const forcedIdx =
+      forcedLeadId > 0 ? remainingPool.findIndex(c => c.speciesId === forcedLeadId && c.cost <= remainingCost) : -1;
+    const leadIdx = forcedIdx >= 0 ? forcedIdx : remainingPool.findIndex(c => c.cost <= remainingCost);
     if (leadIdx >= 0) {
       const lead = remainingPool.splice(leadIdx, 1)[0];
       chosen.push(lead);
