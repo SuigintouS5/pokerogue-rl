@@ -640,7 +640,9 @@ export function scoreMoveForLearnset(mon: PlayerPokemon, move: any, existingMove
       return 122;
     }
     if (HEAL_MOVES.has(name)) {
-      return alreadyHasHeal ? 35 : 115;
+      // Never stack BOTH Setup (Calm Mind/Nasty Plot) AND Heal (Recover/Roost) on a Carry:
+      // dropping to only 2 attacks causes instant 0-PP starvation against Eternatus's Pressure!
+      return alreadyHasHeal || alreadyHasSetup ? 35 : 115;
     }
     if (SLEEP_MOVES.has(name)) {
       return 105;

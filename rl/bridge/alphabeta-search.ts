@@ -2257,13 +2257,24 @@ export function runSwitchAlphaBetaSearch(
   }
 
   const candidates: AlphaBetaCandidate[] = [];
+  const eMonRoot = baseState.enemyParty[baseState.eActive];
+  const anyEligibleCanDamage = eligibleIndices.some(idx =>
+    baseState.playerParty[idx].moves.some(
+      mv =>
+        mv.pp > 0
+        && mv.category !== MoveCategory.STATUS
+        && mv.power > 0
+        && calcDamage(baseState.playerParty[idx], mv, eMonRoot, baseState.weather, baseState.terrain) > 0,
+    ),
+  );
   for (const slotIdx of eligibleIndices) {
     const swState = cloneState(baseState);
     swState.pActive = slotIdx;
     const swMon = swState.playerParty[slotIdx];
     swMon.turnCount = 1;
-    // Apply Intimidate on free switch-in!
+    // Apply Intimidate & entry Weather/Terrain on free switch-in!
     const eMon = swState.enemyParty[swState.eActive];
+    applyEntryWeatherTerrain(swMon, swState);
     if (
       hasAbility(swMon, "intimidate")
       && eMon.hp > 0
@@ -2272,7 +2283,18 @@ export function runSwitchAlphaBetaSearch(
     ) {
       eMon.stages[Stat.ATK] = clampStage(eMon.stages[Stat.ATK] - 1);
     }
-    const score = searchSwMax(swState, maxDepth, Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY);
+    const swCanDamage = swMon.moves.some(
+      mv =>
+        mv.pp > 0
+        && mv.category !== MoveCategory.STATUS
+        && mv.power > 0
+        && calcDamage(swMon, mv, eMon, swState.weather, swState.terrain) > 0,
+    );
+    let score = searchSwMax(swState, maxDepth, Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY);
+    // Never send out a 0-PP / status-only mon (e.g. Calm Mind / Curse only) when a live attacker is available!
+    if (anyEligibleCanDamage && !swCanDamage) {
+      score -= 4000;
+    }
     candidates.push({
       action: ACTION_RANGES.SWITCH_START + slotIdx,
       score,
@@ -2413,7 +2435,10 @@ function getDoubleSlotActions(
         const isPhysSetup = PHYSICAL_SETUP_MOVES.has(mv.lowerName);
         const isSpecSetup = SPECIAL_SETUP_MOVES.has(mv.lowerName);
         if (isPhysSetup || isSpecSetup || mv.lowerName === "shell smash") {
-          if (pMon.hp / pMon.maxHp < 0.55) {
+          const hasAttackWithPp = pMon.moves.some(
+            m => m.usable && m.pp > 0 && m.category !== MoveCategory.STATUS && m.power > 0,
+          );
+          if (!hasAttackWithPp || pMon.hp / pMon.maxHp < 0.55) {
             continue;
           }
           if (isPhysSetup && (pMon.stats[Stat.SPATK] > pMon.stats[Stat.ATK] * 1.2 || pMon.stages[Stat.ATK] >= 2)) {
@@ -2474,15 +2499,18 @@ function getDoubleSlotActions(
   actions.sort((a, b) => b.hint - a.hint);
   const trimmed = actions.slice(0, maxMoves);
 
-  // Allow 1 best switch ONLY if walled (no positive damage) OR in non-Boss 2v2 when matchup is bad
+  // Allow 1 best switch ONLY if walled / 0-PP (no positive damage) OR in non-Boss 2v2 when matchup is bad.
+  // When completely out of damaging moves (!hasPositiveDamage), accept ANY alive bench attacker (even <40% HP)
+  // instead of spamming Calm Mind/Curse until death!
   if (allowSwitch && (!hasPositiveDamage || !isMultiBarBoss)) {
+    const minBenchHpRatio = hasPositiveDamage ? 0.4 : 0.01;
     let bestSwitch: DoubleSlotAction | null = null;
     for (let i = 0; i < state.playerParty.length; i++) {
       if (i === state.pSlots[0] || i === state.pSlots[1]) {
         continue;
       }
       const bench = state.playerParty[i];
-      if (!bench || bench.hp <= 0 || bench.hp / bench.maxHp < 0.4) {
+      if (!bench || bench.hp <= 0 || bench.hp / bench.maxHp < minBenchHpRatio) {
         continue;
       }
       let bestBenchDmg = 0;
