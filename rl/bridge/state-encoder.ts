@@ -4,7 +4,7 @@ import { getTypeDamageMultiplier } from "#data/type";
 import { BattleType } from "#enums/battle-type";
 import { MoveCategory } from "#enums/move-category";
 import { PokeballType } from "#enums/pokeball";
-import { PokemonType } from "#enums/pokemon-type";
+import type { PokemonType } from "#enums/pokemon-type";
 import { Stat } from "#enums/stat";
 import { StatusEffect } from "#enums/status-effect";
 import type { EnemyPokemon, PlayerPokemon, Pokemon } from "#field/pokemon";
@@ -63,29 +63,38 @@ function encodeStatus(mon: Pokemon | undefined): number[] {
   // 6 flags: POISON/TOXIC, PARALYSIS, SLEEP, FREEZE, BURN, ANY_STATUS
   const vec = [0, 0, 0, 0, 0, 0];
   const effect = mon?.status?.effect ?? StatusEffect.NONE;
-  if (effect === StatusEffect.POISON || effect === StatusEffect.TOXIC) vec[0] = 1;
-  else if (effect === StatusEffect.PARALYSIS) vec[1] = 1;
-  else if (effect === StatusEffect.SLEEP) vec[2] = 1;
-  else if (effect === StatusEffect.FREEZE) vec[3] = 1;
-  else if (effect === StatusEffect.BURN) vec[4] = 1;
-  if (effect !== StatusEffect.NONE && effect !== StatusEffect.FAINT) vec[5] = 1;
+  if (effect === StatusEffect.POISON || effect === StatusEffect.TOXIC) {
+    vec[0] = 1;
+  } else if (effect === StatusEffect.PARALYSIS) {
+    vec[1] = 1;
+  } else if (effect === StatusEffect.SLEEP) {
+    vec[2] = 1;
+  } else if (effect === StatusEffect.FREEZE) {
+    vec[3] = 1;
+  } else if (effect === StatusEffect.BURN) {
+    vec[4] = 1;
+  }
+  if (effect !== StatusEffect.NONE && effect !== StatusEffect.FAINT) {
+    vec[5] = 1;
+  }
   return vec;
 }
 
 function encodeStatStages(mon: Pokemon | undefined): number[] {
   // 7 stages: ATK, DEF, SPATK, SPDEF, SPD, ACC, EVA normalized to [-1, 1]
+  // PokéRogue `summonData.statStages` is 0-indexed by `stat - 1` (src/field/pokemon.ts:1444)!
   const stages = (mon as any)?.summonData?.statStages as number[] | undefined;
   if (!stages) {
     return [0, 0, 0, 0, 0, 0, 0];
   }
   return [
-    clamp((stages[Stat.ATK] ?? 0) / 6),
-    clamp((stages[Stat.DEF] ?? 0) / 6),
-    clamp((stages[Stat.SPATK] ?? 0) / 6),
-    clamp((stages[Stat.SPDEF] ?? 0) / 6),
-    clamp((stages[Stat.SPD] ?? 0) / 6),
-    clamp((stages[Stat.ACC] ?? 0) / 6),
-    clamp((stages[Stat.EVA] ?? 0) / 6),
+    clamp((stages[Stat.ATK - 1] ?? 0) / 6),
+    clamp((stages[Stat.DEF - 1] ?? 0) / 6),
+    clamp((stages[Stat.SPATK - 1] ?? 0) / 6),
+    clamp((stages[Stat.SPDEF - 1] ?? 0) / 6),
+    clamp((stages[Stat.SPD - 1] ?? 0) / 6),
+    clamp((stages[Stat.ACC - 1] ?? 0) / 6),
+    clamp((stages[Stat.EVA - 1] ?? 0) / 6),
   ];
 }
 
@@ -146,27 +155,34 @@ function encodeShopItemFeatures(
 
   const isRevive = name.includes("revive") || name.includes("sacred ash") ? 1 : 0;
   const isHeal =
-    !isRevive && (name.includes("potion") || name.includes("full restore") || name.includes("full heal") || name.includes("medicine"))
+    !isRevive
+    && (name.includes("potion")
+      || name.includes("full restore")
+      || name.includes("full heal")
+      || name.includes("medicine"))
       ? 1
       : 0;
   const isPp = name.includes("ether") || name.includes("elixir") || name.includes("pp ") ? 1 : 0;
   const isBall = name.includes("ball") || group.includes("ball") ? 1 : 0;
   const isExpCandy =
-    name.includes("rare candy") || name.includes("rarer candy") || name.includes("exp") || name.includes("lucky egg") || name.includes("golden egg")
+    name.includes("rare candy")
+    || name.includes("rarer candy")
+    || name.includes("exp")
+    || name.includes("lucky egg")
+    || name.includes("golden egg")
       ? 1
       : 0;
   const isVitaminBerry =
-    name.includes("berry") ||
-    name.includes("protein") ||
-    name.includes("calcium") ||
-    name.includes("carbos") ||
-    name.includes("iron") ||
-    name.includes("zinc") ||
-    name.includes("hp up")
+    name.includes("berry")
+    || name.includes("protein")
+    || name.includes("calcium")
+    || name.includes("carbos")
+    || name.includes("iron")
+    || name.includes("zinc")
+    || name.includes("hp up")
       ? 1
       : 0;
-  const isDamageBuff =
-    !isRevive && !isHeal && !isPp && !isBall && !isExpCandy && !isVitaminBerry ? 1 : 0;
+  const isDamageBuff = !isRevive && !isHeal && !isPp && !isBall && !isExpCandy && !isVitaminBerry ? 1 : 0;
   const tierNorm = clamp(((opt.type.tier as number | undefined) ?? 0) / 5, 0, 1);
 
   return [
@@ -285,10 +301,7 @@ export function encodeState(scene: BattleScene, ctx: DecisionContext): EncodedSt
     ...encodePlayerActiveSlot(playerField[0], ctx.fieldIndex === 0),
     ...encodePlayerActiveSlot(playerField[1], ctx.fieldIndex === 1),
   ];
-  const enemyActiveVec = [
-    ...encodeEnemyActiveSlot(enemy0, actingMon),
-    ...encodeEnemyActiveSlot(enemy1, actingMon),
-  ];
+  const enemyActiveVec = [...encodeEnemyActiveSlot(enemy0, actingMon), ...encodeEnemyActiveSlot(enemy1, actingMon)];
 
   // 3. Player moves (4 * 13 = 52)
   const movesVec: number[] = [];
@@ -383,8 +396,8 @@ export function encodeState(scene: BattleScene, ctx: DecisionContext): EncodedSt
   const shopVec: number[] = [];
   const rewards = ctx.rewardOptions ?? [];
   const shopOpts =
-    ctx.shopOptions ??
-    (ctx.phaseName === "SelectModifierPhase" && battle
+    ctx.shopOptions
+    ?? (ctx.phaseName === "SelectModifierPhase" && battle
       ? getPlayerShopModifierTypeOptionsForWave(battle.waveIndex, scene.getWaveMoneyAmount?.(1) ?? 0)
       : []);
   const money = scene.money ?? 0;
@@ -552,16 +565,17 @@ export function encodeState(scene: BattleScene, ctx: DecisionContext): EncodedSt
     // Only allow Reroll in late-game prep (Wave 180+) when party is healthy and player has plenty of spare money
     const avgHpRatio =
       party.length > 0
-        ? party.reduce((acc, p) => acc + (p ? Math.max(0, p.hp) / Math.max(1, p.getMaxHp?.() ?? 1) : 0), 0) / party.length
+        ? party.reduce((acc, p) => acc + (p ? Math.max(0, p.hp) / Math.max(1, p.getMaxHp?.() ?? 1) : 0), 0)
+          / party.length
         : 1;
     const allAlive = party.length > 0 && party.every(p => p && !p.isFainted());
     if (
-      wave >= 180 &&
-      allAlive &&
-      avgHpRatio >= 0.8 &&
-      ctx.rerollCost !== undefined &&
-      ctx.rerollCost >= 0 &&
-      money >= ctx.rerollCost * 5
+      wave >= 180
+      && allAlive
+      && avgHpRatio >= 0.8
+      && ctx.rerollCost !== undefined
+      && ctx.rerollCost >= 0
+      && money >= ctx.rerollCost * 5
     ) {
       actionMask[ACTION_RANGES.REROLL] = true;
       actionLabels[ACTION_RANGES.REROLL] = `Reroll (${ctx.rerollCost}₽)`;
@@ -573,7 +587,7 @@ export function encodeState(scene: BattleScene, ctx: DecisionContext): EncodedSt
     }
   } else if (ctx.phaseName === "LearnMovePhase") {
     const learnerMoves = ctx.learnMovePokemon?.getMoveset?.() ?? [];
-    const newMoveName = ctx.learnMoveId !== undefined ? (allMoves[ctx.learnMoveId]?.name ?? "Chiêu mới") : "Chiêu mới";
+    const newMoveName = ctx.learnMoveId === undefined ? "Chiêu mới" : (allMoves[ctx.learnMoveId]?.name ?? "Chiêu mới");
     for (let i = 0; i < Math.min(4, learnerMoves.length); i++) {
       actionMask[ACTION_RANGES.LEARN_REPLACE_START + i] = true;
       const oldName = learnerMoves[i]?.getMove?.()?.name ?? `Move ${i + 1}`;

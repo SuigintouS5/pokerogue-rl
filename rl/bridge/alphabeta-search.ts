@@ -1004,11 +1004,12 @@ function snapshotMon(scene: BattleScene, mon: Pokemon, partyIndex: number, check
     ],
     stages: [
       0,
-      stagesRaw?.[Stat.ATK] ?? 0,
-      stagesRaw?.[Stat.DEF] ?? 0,
-      stagesRaw?.[Stat.SPATK] ?? 0,
-      stagesRaw?.[Stat.SPDEF] ?? 0,
-      stagesRaw?.[Stat.SPD] ?? 0,
+      // PokéRogue `summonData.statStages` is 0-indexed by `stat - 1` (src/field/pokemon.ts:1444)!
+      (mon as any).getStatStage?.(Stat.ATK) ?? stagesRaw?.[Stat.ATK - 1] ?? 0,
+      (mon as any).getStatStage?.(Stat.DEF) ?? stagesRaw?.[Stat.DEF - 1] ?? 0,
+      (mon as any).getStatStage?.(Stat.SPATK) ?? stagesRaw?.[Stat.SPATK - 1] ?? 0,
+      (mon as any).getStatStage?.(Stat.SPDEF) ?? stagesRaw?.[Stat.SPDEF - 1] ?? 0,
+      (mon as any).getStatStage?.(Stat.SPD) ?? stagesRaw?.[Stat.SPD - 1] ?? 0,
     ],
     status: mon.status?.effect ?? StatusEffect.NONE,
     seeded: Boolean((mon as any).getTag?.(BattlerTagType.SEEDED)),

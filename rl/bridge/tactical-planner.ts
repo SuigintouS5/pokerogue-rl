@@ -336,7 +336,8 @@ function getStageMultiplier(stage: number): number {
 function getEffectiveStatValue(mon: Pokemon, stat: Stat): number {
   const base = Math.max(1, mon.stats?.[stat] ?? 10);
   const stages = (mon as any)?.summonData?.statStages as number[] | undefined;
-  let val = base * getStageMultiplier(stages?.[stat] ?? 0);
+  const stageVal = (mon as any).getStatStage?.(stat) ?? stages?.[stat - 1] ?? 0;
+  let val = base * getStageMultiplier(stageVal);
   if (stat === Stat.SPD && mon.status?.effect === StatusEffect.PARALYSIS) {
     val *= 0.5;
   }

@@ -344,14 +344,18 @@ export function pickBestBiomeOptionIndex(scene: BattleScene, options: Array<{ la
   return bestIdx;
 }
 
-function getCarryPpNeed(aliveMons: PlayerPokemon[], wave = 1): { needed: boolean; multiMoveLow: boolean } {
+function getCarryPpNeed(
+  aliveMons: PlayerPokemon[],
+  wave = 1,
+): { needed: boolean; multiMoveLow: boolean; hasEmptyEmergency: boolean } {
   const isEndgamePreBoss = wave === 194 || wave === 199;
-  // Sort by BST desc so our true Hyper-Carry (e.g. Mega Latias / Eternatus) is ALWAYS checked even if rotated to Slot 2..5!
+  // Sort by BST desc so our true Hyper-Carry (e.g. Mewtwo / Magearna / Mega Latias) is ALWAYS checked even if rotated to Slot 2..5!
   const sorted = [...aliveMons].sort(
     (a, b) => ((b.species as any)?.baseTotal ?? 300) - ((a.species as any)?.baseTotal ?? 300),
   );
   let needed = false;
   let maxLowMovesOnOneMon = 0;
+  let hasEmptyEmergency = false;
 
   for (let rank = 0; rank < sorted.length; rank++) {
     const mon = sorted[rank];
@@ -384,9 +388,12 @@ function getCarryPpNeed(aliveMons: PlayerPokemon[], wave = 1): { needed: boolean
       if (lowMoves > maxLowMovesOnOneMon) {
         maxLowMovesOnOneMon = lowMoves;
       }
+      if (isTopCarry && (emptyMoves >= 2 || (totalDamaging > 0 && emptyMoves >= totalDamaging))) {
+        hasEmptyEmergency = true;
+      }
     }
   }
-  return { needed, multiMoveLow: maxLowMovesOnOneMon >= 2 };
+  return { needed, multiMoveLow: maxLowMovesOnOneMon >= 2, hasEmptyEmergency };
 }
 
 function isCombatXItem(text: string): boolean {
@@ -998,10 +1005,17 @@ export function pickSmartShopAction(
   // Endgame & Emergency 0-PP Reroll:
   // - Strictly AFTER Wave 195 (Waves 196..199): fish for X-Items / Master Ball / Reviver Seed / Multi Lens!
   // - Emergency Wave 164 Reroll (max 2): ONLY when sitting on >= 50,000₽ cash and no X-Item/S-tier reward before Evil Boss 2!
-  // - Emergency 0-PP Reroll (max 2, W110+): when Carry has >=2 moves empty/low PP and no Elixir/Ether rolled yet!
+  // - Emergency 0-PP Reroll: when Carry has >=2 completely empty attacks and NO Elixir/Ether is currently offered!
+  const hasPpRewardOffered = rewardOptions.slice(0, 6).some(opt => {
+    const t = `${String(opt?.type?.name ?? "")} ${String((opt?.type as any)?.id ?? "")}`.toLowerCase();
+    return t.includes("elixir") || t.includes("ether");
+  });
   const allowEndgameReroll = wave >= 196 && wave <= 199 && bestScore < 130;
   const allowW164Reroll = wave === 164 && bestScore < 115 && money >= 50000;
-  const allowEmergencyPpReroll = ppNeed.multiMoveLow && wave >= 110 && bestScore < 180 && money >= 20000;
+  const allowEmergencyPpReroll =
+    !hasPpRewardOffered
+    && ((ppNeed.hasEmptyEmergency && wave >= 80 && money >= 4000)
+      || (ppNeed.multiMoveLow && wave >= 110 && bestScore < 180 && money >= 20000));
   if (allowEndgameReroll || allowW164Reroll || allowEmergencyPpReroll) {
     const modPhase = scene.phaseManager?.getCurrentPhase?.() as any;
     const rerollCount: number = modPhase?.rerollCount ?? 0;
@@ -1009,15 +1023,18 @@ export function pickSmartShopAction(
       typeof modPhase?.getRerollCost === "function"
         ? modPhase.getRerollCost(Boolean((scene as any).lockModifierTiers))
         : -1;
-    const maxEndgameRerolls = wave === 199 ? 5 : allowW164Reroll || allowEmergencyPpReroll ? 2 : 3;
+    const maxEndgameRerolls =
+      wave === 199 ? 5 : ppNeed.hasEmptyEmergency ? 4 : allowW164Reroll || allowEmergencyPpReroll ? 2 : 3;
     const minCashNeeded =
       wave === 199
         ? rerollCost
-        : allowW164Reroll
-          ? Math.max(40000, rerollCost * 4)
-          : allowEmergencyPpReroll
-            ? Math.max(15000, rerollCost * 3)
-            : rerollCost * 2.5;
+        : ppNeed.hasEmptyEmergency
+          ? rerollCost * 2
+          : allowW164Reroll
+            ? Math.max(40000, rerollCost * 4)
+            : allowEmergencyPpReroll
+              ? Math.max(15000, rerollCost * 3)
+              : rerollCost * 2.5;
     if (rerollCost >= 0 && rerollCount < maxEndgameRerolls && money >= minCashNeeded) {
       return {
         action: ACTION_RANGES.REROLL,
