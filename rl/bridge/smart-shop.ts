@@ -187,12 +187,14 @@ export function pickBestPartyTargetForItem(
 
   const isReviveItem = hasFaintedEligible && !hasAliveEligible;
   const anyEligibleMissingPp = eligible.some(e => e.missingPp > 0);
+  const anyEligibleZeroPp = eligible.some(e => e.zeroPpMoves > 0);
   // Distinguish PP restore items (Ether/Elixir) from HP heal items (Potion/Full Restore)!
+  // Note: late-game (W180-199), ALL 6 mons often have missingPp > 0 so `rejectedFullPpMon` can be false!
   const isPpItem =
     !isReviveItem
-    && rejectedFullPpMon
     && anyEligibleMissingPp
-    && (rejectedMissingHpMon || eligible.every(e => e.missingPp > 0));
+    && ((rejectedFullPpMon && (rejectedMissingHpMon || eligible.every(e => e.missingPp > 0)))
+      || (!rejectedFullHpMon && anyEligibleZeroPp && eligible.every(e => e.missingPp > 0)));
   const isHealItem = !isReviveItem && !isPpItem && rejectedFullHpMon;
 
   let bestIdx = eligible[0].idx;
@@ -658,10 +660,10 @@ function scoreRewardItem(
   } else if (text.includes("elixir") || text.includes("ether")) {
     const isElixir = text.includes("elixir");
     if (multiMoveLowPp) {
-      // Carry has >= 2 moves at 0/low PP: Elixir/Ether in Free Rewards MUST beat regular Ultra/Rogue items!
-      score += isElixir ? 240 : 175;
+      // Carry has >= 2 moves at 0/low PP: Elixir/Ether in Free Rewards MUST beat regular Ultra/Rogue/Master items!
+      score += isElixir ? 350 : 260;
     } else if (lowPpNeeded) {
-      score += isElixir ? 125 : 105;
+      score += isElixir ? 140 : 115;
     } else {
       score += 3;
     }
