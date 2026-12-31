@@ -2058,6 +2058,10 @@ function getDoubleSlotActions(
       }
     }
     if (bestSwitch && (!hasPositiveDamage || bestSwitch.hint > (trimmed[0]?.hint ?? -999) + 35)) {
+      if (!hasPositiveDamage) {
+        // 0 damaging moves left (e.g. only Curse / Recover / Struggle) -> MUST switch to healthy attacker!
+        return [bestSwitch];
+      }
       trimmed.push(bestSwitch);
     }
   }
@@ -2387,11 +2391,13 @@ function evaluateDoubleState(state: DoubleSimState): number {
   }
 
   // Value offensive setup stages (Nasty Plot / Calm Mind / Swords Dance) in Double Battles, especially vs 250-Def Eternamax!
+  // Only count setupBonus if the mon actually has a usable damaging move with PP left!
   let setupBonus = 0;
   for (const s of state.pSlots) {
     if (s >= 0) {
       const m = state.playerParty[s];
-      if (m.hp > 0 && m.hp / m.maxHp > 0.5) {
+      const hasAttackPp = m.moves.some(mv => mv.pp > 0 && mv.category !== MoveCategory.STATUS && mv.power > 0);
+      if (m.hp > 0 && hasAttackPp && m.hp / m.maxHp > 0.5) {
         const mult = hasMultiBarBoss ? 2.4 : 1.4;
         setupBonus +=
           (Math.min(4, Math.max(0, m.stages[Stat.ATK])) * 38
