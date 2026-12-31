@@ -56,9 +56,18 @@ const PHYSICAL_SETUP_MOVES = new Set([
   "belly drum",
   "hone claws",
   "howl",
+  "tidy up",
 ]);
 
-const SPECIAL_SETUP_MOVES = new Set(["nasty plot", "calm mind", "quiver dance", "tail glow", "geomancy", "torch song"]);
+const SPECIAL_SETUP_MOVES = new Set([
+  "nasty plot",
+  "calm mind",
+  "take heart",
+  "quiver dance",
+  "tail glow",
+  "geomancy",
+  "torch song",
+]);
 
 const MIXED_SETUP_MOVES = new Set(["shell smash", "work up", "growth", "no retreat", "clangorous soul", "fillet away"]);
 
@@ -676,9 +685,10 @@ export function scoreMoveForLearnset(mon: PlayerPokemon, move: any, existingMove
   if (LOCK_IN_MOVES.has(name)) {
     effectivePower *= 0.72;
   }
-  // Heavy -2 SpAtk drop moves (Leaf Storm, Overheat, Draco Meteor) hurt multi-mon Trainer sweeps
+  // Heavy -2 SpAtk drop moves (Fleur Cannon, Leaf Storm, Overheat, Draco Meteor) hurt multi-mon Trainer sweeps
+  // and have low PP (5 PP) -> keep 95 BP 100%-acc Moonblast (15 PP) over Fleur Cannon (130 * 0.72 * 0.90 = 84.2)!
   if (HEAVY_SELF_DROP_MOVES.has(name)) {
-    effectivePower *= 0.85;
+    effectivePower *= 0.72;
   }
 
   const priorityBonus = (move.priority ?? 0) > 0 ? 18 : 0;

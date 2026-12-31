@@ -54,6 +54,8 @@ interface SimMon {
   status: StatusEffect;
   sleepTurns: number;
   protectedLastTurn: boolean;
+  lockedMoveIdx: number;
+  lockTurns: number;
   seeded: boolean;
   leftoversStacks: number;
   shellBellStacks: number;
@@ -102,6 +104,8 @@ export interface AlphaBetaResult {
 }
 
 const IS_HEADLESS_NODE = typeof process !== "undefined" && Boolean((process as any).versions?.node);
+
+const LOCK_IN_MOVES = new Set(["outrage", "petal dance", "thrash", "raging fury"]);
 
 const PROTECT_MOVES = new Set([
   "protect",
@@ -1131,6 +1135,8 @@ function snapshotMon(
     status: mon.status?.effect ?? StatusEffect.NONE,
     sleepTurns: mon.status?.effect === StatusEffect.SLEEP ? 2 : 0,
     protectedLastTurn: false,
+    lockedMoveIdx: -1,
+    lockTurns: 0,
     seeded: Boolean((mon as any).getTag?.(BattlerTagType.SEEDED)),
     leftoversStacks,
     shellBellStacks,
@@ -1342,6 +1348,30 @@ function applyMoveEffect(
           attacker.stages[Stat.ATK] = clampStage(attacker.stages[Stat.ATK] - 1 * statSign);
         }
       }
+      if (LOCK_IN_MOVES.has(n)) {
+        if (attacker.lockTurns > 0) {
+          attacker.lockTurns--;
+          if (attacker.lockTurns <= 0) {
+            attacker.lockedMoveIdx = -1;
+            // Self-confusion end-of-rampage risk (cured by Own Tempo or Lum Berry)
+            if (!hasAbility(attacker, "own tempo")) {
+              if (attacker.lumBerries > 0) {
+                attacker.lumBerries--;
+              } else {
+                attacker.hp = Math.max(1, attacker.hp - Math.floor(attacker.maxHp * 0.12));
+              }
+            }
+          }
+        } else {
+          // Locks user into this exact move for the next turn (cannot switch or change move!)
+          attacker.lockedMoveIdx = move.index;
+          attacker.lockTurns = 1;
+        }
+      }
+    } else if (LOCK_IN_MOVES.has(move.lowerName)) {
+      // Lock breaks if move dealt 0 damage (e.g. Fairy immune to Outrage)
+      attacker.lockedMoveIdx = -1;
+      attacker.lockTurns = 0;
     }
     if (defender.hp <= 0 && defender.reviverSeed) {
       defender.reviverSeed = false;
@@ -1410,6 +1440,34 @@ function applyMoveEffect(
   } else if (n === "calm mind") {
     attacker.stages[Stat.SPATK] = clampStage(attacker.stages[Stat.SPATK] + 1);
     attacker.stages[Stat.SPDEF] = clampStage(attacker.stages[Stat.SPDEF] + 1);
+  } else if (n === "take heart") {
+    attacker.stages[Stat.SPATK] = clampStage(attacker.stages[Stat.SPATK] + 1);
+    attacker.stages[Stat.SPDEF] = clampStage(attacker.stages[Stat.SPDEF] + 1);
+    attacker.status = StatusEffect.NONE;
+    attacker.sleepTurns = 0;
+  } else if (n === "tidy up") {
+    attacker.stages[Stat.ATK] = clampStage(attacker.stages[Stat.ATK] + 1);
+    attacker.stages[Stat.SPD] = clampStage(attacker.stages[Stat.SPD] + 1);
+  } else if (n === "clangorous soul") {
+    if (attacker.hp > attacker.maxHp / 3) {
+      attacker.hp = Math.max(1, attacker.hp - Math.floor(attacker.maxHp / 3));
+      attacker.stages[Stat.ATK] = clampStage(attacker.stages[Stat.ATK] + 1);
+      attacker.stages[Stat.DEF] = clampStage(attacker.stages[Stat.DEF] + 1);
+      attacker.stages[Stat.SPATK] = clampStage(attacker.stages[Stat.SPATK] + 1);
+      attacker.stages[Stat.SPDEF] = clampStage(attacker.stages[Stat.SPDEF] + 1);
+      attacker.stages[Stat.SPD] = clampStage(attacker.stages[Stat.SPD] + 1);
+    }
+  } else if (n === "fillet away") {
+    if (attacker.hp > attacker.maxHp * 0.5) {
+      attacker.hp = Math.max(1, attacker.hp - Math.floor(attacker.maxHp * 0.5));
+      attacker.stages[Stat.ATK] = clampStage(attacker.stages[Stat.ATK] + 2);
+      attacker.stages[Stat.SPATK] = clampStage(attacker.stages[Stat.SPATK] + 2);
+      attacker.stages[Stat.SPD] = clampStage(attacker.stages[Stat.SPD] + 2);
+    }
+  } else if (n === "growth") {
+    const boost = weather === WeatherType.SUNNY || weather === WeatherType.HARSH_SUN ? 2 : 1;
+    attacker.stages[Stat.ATK] = clampStage(attacker.stages[Stat.ATK] + boost);
+    attacker.stages[Stat.SPATK] = clampStage(attacker.stages[Stat.SPATK] + boost);
   } else if (n === "bulk up" || n === "coil") {
     attacker.stages[Stat.ATK] = clampStage(attacker.stages[Stat.ATK] + 1);
     attacker.stages[Stat.DEF] = clampStage(attacker.stages[Stat.DEF] + 1);
@@ -1867,9 +1925,10 @@ const PHYSICAL_SETUP_MOVES = new Set([
   "belly drum",
   "hone claws",
   "howl",
+  "tidy up",
 ]);
 
-const SPECIAL_SETUP_MOVES = new Set(["nasty plot", "calm mind", "quiver dance", "tail glow", "geomancy"]);
+const SPECIAL_SETUP_MOVES = new Set(["nasty plot", "calm mind", "take heart", "quiver dance", "tail glow", "geomancy"]);
 
 const USEFUL_STATUS_MOVES = new Set([
   "recover",
@@ -1889,6 +1948,11 @@ const USEFUL_STATUS_MOVES = new Set([
   "quiver dance",
   "nasty plot",
   "calm mind",
+  "take heart",
+  "tidy up",
+  "clangorous soul",
+  "fillet away",
+  "growth",
   "shell smash",
   "bulk up",
   "coil",
@@ -2008,6 +2072,14 @@ function getOrderedPlayerActions(
   const pMon = state.playerParty[state.pActive];
   const eMon = state.enemyParty[state.eActive];
   const actions: Array<{ action: number; label: string; hint: number }> = [];
+
+  // Lock-in moves (Outrage, Thrash, Petal Dance, Raging Fury): forced to repeat the exact locked move (cannot switch or change move!)
+  if (pMon.lockedMoveIdx >= 0 && pMon.lockTurns > 0) {
+    const lockedMv = pMon.moves[pMon.lockedMoveIdx];
+    if (lockedMv && lockedMv.usable && lockedMv.pp > 0) {
+      return [{ action: ACTION_RANGES.MOVE_T0_START + lockedMv.index, label: `${lockedMv.name} [Locked]`, hint: 100 }];
+    }
+  }
 
   const hasDamagingOption = pMon.moves.some(
     mv =>
