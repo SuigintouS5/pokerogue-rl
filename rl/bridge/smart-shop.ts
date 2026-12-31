@@ -30,13 +30,54 @@ export interface SmartShopDecision {
   label: string;
   /** Exact index in `shopOpts` (supports all 0..13 shop items including Revive, Max Revive & Sacred Ash!) */
   shopIndex?: number;
+  /** Language-independent item id/key for targeted held-item assignment in UiMode.PARTY (e.g. "mystical_rock") */
+  itemId?: string;
 }
+
+const WEATHER_TERRAIN_SETTER_ABILITIES = new Set([
+  "drought",
+  "orichalcum pulse",
+  "drizzle",
+  "sand stream",
+  "snow warning",
+  "electric surge",
+  "hadron engine",
+  "grassy surge",
+  "psychic surge",
+  "misty surge",
+  "seed sower",
+]);
+
+function hasWeatherOrTerrainSetter(mon: PlayerPokemon | undefined): boolean {
+  if (!mon) {
+    return false;
+  }
+  const ab1 = String(mon.getAbility?.()?.name ?? "").toLowerCase();
+  const ab2 = (mon as any)?.hasPassive?.() ? String((mon as any)?.getPassiveAbility?.()?.name ?? "").toLowerCase() : "";
+  if (WEATHER_TERRAIN_SETTER_ABILITIES.has(ab1) || WEATHER_TERRAIN_SETTER_ABILITIES.has(ab2)) {
+    return true;
+  }
+  return (mon.getMoveset?.() ?? []).some(pm => {
+    const mn = String(pm?.getMove?.()?.name ?? "").toLowerCase();
+    return (
+      mn === "sunny day"
+      || mn === "rain dance"
+      || mn === "sandstorm"
+      || mn === "snowscape"
+      || mn === "hail"
+      || mn.endsWith(" terrain")
+    );
+  });
+}
+
+let lastSelectedRewardItemId = "";
 
 /**
  * Execute a `SmartShopDecision`, supporting ALL 0..13 shop slots (Row 3 = 0..6, Row 2 = 7..13)
  * so Revive, Max Revive, and Sacred Ash at indices >= 6 are ALWAYS purchasable!
  */
 export function executeSmartShopDecision(scene: BattleScene, decision: SmartShopDecision): void {
+  lastSelectedRewardItemId = (decision.itemId ?? "").toLowerCase();
   if (decision.shopIndex !== undefined) {
     const handler = scene.ui?.handlers?.[UiMode.MODIFIER_SELECT] as any;
     const callback: ((rowCursor: number, cursor: number) => boolean) | undefined =
@@ -214,8 +255,11 @@ export function pickBestPartyTargetForItem(
       // Heal most injured mon, with strong priority for keeping Carry healthy
       score = (1 - hpRatio) * 100 + (idx === 0 ? 25 : 0) + bst * 0.05 - idx * 3;
     } else {
-      // Power-up / Held Item / Rare Candy / Vitamin / TM -> funnel straight onto Hyper-Carry!
-      score = (idx === 0 ? 150 : 0) + lvl * 1.2 + bst * 0.15 - idx * 14;
+      // Power-up / Held Item / Rare Candy / Vitamin / TM -> funnel straight onto Hyper-Carry,
+      // EXCEPT Mystical Rock which ONLY extends weather/terrain caused by its actual holder!
+      const isMysticalRock = lastSelectedRewardItemId.includes("mystical_rock");
+      const weatherSetterBonus = isMysticalRock && hasWeatherOrTerrainSetter(mon) ? 450 : 0;
+      score = (idx === 0 ? 150 : 0) + lvl * 1.2 + bst * 0.15 - idx * 14 + weatherSetterBonus;
     }
     if (score > bestScore) {
       bestScore = score;
@@ -448,6 +492,7 @@ function scoreRewardItem(
   lowPpNeeded: boolean,
   carry?: PlayerPokemon,
   multiMoveLowPp = false,
+  party: PlayerPokemon[] = [],
 ): number {
   const type = opt?.type as any;
   if (!type) {
@@ -548,40 +593,18 @@ function scoreRewardItem(
     score += 28;
   }
 
-  // Mystical Rock (extends Weather & Terrain duration by +2 turns/stack): high value for weather/terrain Carries (Groudon, Koraidon, Kyogre, Miraidon, Abomasnow...)!
+  // Mystical Rock (extends Weather & Terrain duration by +2 turns/stack for its actual holder):
+  // - +46 when Carry sets weather/terrain (Groudon, Koraidon, Kyogre, Miraidon...)
+  // - +34 when a Support teammate sets weather/terrain (Abomasnow, Torkoal, Pelipper...) -> attached directly to that Support!
+  // - -15 when NOBODY in the party sets weather/terrain (completely useless!)
   if (text.includes("mystical_rock") || text.includes("mystical rock") || text.includes("fieldeffect")) {
-    const ab1 = String(carry?.getAbility?.()?.name ?? "").toLowerCase();
-    const ab2 = (carry as any)?.hasPassive?.()
-      ? String((carry as any)?.getPassiveAbility?.()?.name ?? "").toLowerCase()
-      : "";
-    const WEATHER_TERRAIN_ABS = new Set([
-      "drought",
-      "orichalcum pulse",
-      "drizzle",
-      "sand stream",
-      "snow warning",
-      "electric surge",
-      "hadron engine",
-      "grassy surge",
-      "psychic surge",
-      "misty surge",
-      "seed sower",
-    ]);
-    const carryHasWeatherOrTerrain =
-      WEATHER_TERRAIN_ABS.has(ab1)
-      || WEATHER_TERRAIN_ABS.has(ab2)
-      || (carry?.getMoveset?.() ?? []).some(pm => {
-        const mn = String(pm?.getMove?.()?.name ?? "").toLowerCase();
-        return (
-          mn === "sunny day"
-          || mn === "rain dance"
-          || mn === "sandstorm"
-          || mn === "snowscape"
-          || mn === "hail"
-          || mn.endsWith(" terrain")
-        );
-      });
-    score += carryHasWeatherOrTerrain ? 46 : 8;
+    if (hasWeatherOrTerrainSetter(carry)) {
+      score += 46;
+    } else if (party.some(p => p && !p.isFainted() && hasWeatherOrTerrainSetter(p))) {
+      score += 34;
+    } else {
+      score -= 15;
+    }
   }
 
   // Wide Lens is S-tier when Carry relies on <100% accuracy moves (Blizzard, Dark Void, Hydro Pump, Stone Edge...)
@@ -1037,6 +1060,7 @@ export function pickSmartShopAction(
       lowPpNeeded,
       slot0 ?? lead,
       ppNeed.multiMoveLow,
+      party,
     );
     if (score > bestScore) {
       bestScore = score;
@@ -1087,9 +1111,13 @@ export function pickSmartShopAction(
   }
 
   if (bestRewardIdx >= 0) {
+    const chosenType = rewardOptions[bestRewardIdx].type as any;
+    const itemId =
+      `${String(chosenType?.id ?? "")} ${String(chosenType?.key ?? "")} ${String(chosenType?.localeKey ?? "")}`.toLowerCase();
     return {
       action: ACTION_RANGES.REWARD_START + bestRewardIdx,
       label: `Smart Shop: Thưởng ${rewardOptions[bestRewardIdx].type.name}`,
+      itemId,
     };
   }
 
