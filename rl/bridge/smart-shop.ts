@@ -480,15 +480,6 @@ function getCarryPpNeed(
   wave = 1,
 ): { needed: boolean; multiMoveLow: boolean; hasEmptyEmergency: boolean } {
   const isEndgamePreBoss = wave === 194 || wave === 199;
-  const isPreBossPpWindow =
-    isEndgamePreBoss
-    || wave === 112
-    || wave === 113
-    || wave === 114
-    || wave === 162
-    || wave === 163
-    || wave === 164
-    || (wave >= 181 && wave <= 189);
   // Sort by BST desc so our true Hyper-Carry (e.g. Mewtwo / Magearna / Mega Latias) is ALWAYS checked even if rotated to Slot 2..5!
   const sorted = [...aliveMons].sort(
     (a, b) => ((b.species as any)?.baseTotal ?? 300) - ((a.species as any)?.baseTotal ?? 300),
@@ -504,44 +495,26 @@ function getCarryPpNeed(
     let emptyMoves = 0;
     let totalDamaging = 0;
 
-    const moveset = mon.getMoveset?.() ?? [];
-    for (const pm of moveset) {
-      const mv = pm?.getMove?.();
-      if (mv && mv.category !== MoveCategory.STATUS && (mv.power ?? 0) > 0) {
-        totalDamaging++;
-      }
-    }
-    // A 2-attack Carry (e.g. Calm Mind + Recover Mewtwo) has far smaller total PP pool -> refill proactively at <50%!
-    const lowThreshold = isTopCarry && totalDamaging <= 2 ? 0.5 : 0.35;
-
-    for (const pm of moveset) {
+    for (const pm of mon.getMoveset?.() ?? []) {
       const mv = pm?.getMove?.();
       if (!mv || mv.category === MoveCategory.STATUS || (mv.power ?? 0) <= 0) {
         continue;
       }
+      totalDamaging++;
       const maxPp = Math.max(1, pm.getMovePp?.() ?? mv.pp ?? 1);
       const curPp = Math.max(0, maxPp - (pm.ppUsed ?? 0));
       if (curPp === 0) {
         emptyMoves++;
         lowMoves++;
-      } else if (
-        curPp / maxPp < lowThreshold
-        || (isPreBossPpWindow && isTopCarry && (curPp / maxPp < 0.65 || (maxPp <= 10 && curPp < maxPp)))
-        || (wave === 199 && curPp / maxPp < 0.5)
-      ) {
+      } else if (curPp / maxPp < 0.35 || (isEndgamePreBoss && isTopCarry && maxPp <= 10 && curPp < maxPp)) {
         lowMoves++;
       }
     }
 
     // Trigger PP refill if:
     // - Any top-2 Carry has ANY low/empty damaging move, OR
-    // - ANY alive teammate is completely out of PP (Struggle), has >=2 empty damaging moves, or is <50% PP on W199!
-    if (
-      (isTopCarry && lowMoves > 0)
-      || (totalDamaging > 0 && emptyMoves >= totalDamaging)
-      || emptyMoves >= 2
-      || (wave === 199 && lowMoves >= 2)
-    ) {
+    // - ANY alive teammate is completely out of PP (Struggle) or has >=2 empty damaging moves!
+    if ((isTopCarry && lowMoves > 0) || (totalDamaging > 0 && emptyMoves >= totalDamaging) || emptyMoves >= 2) {
       needed = true;
       if (lowMoves > maxLowMovesOnOneMon) {
         maxLowMovesOnOneMon = lowMoves;
@@ -810,31 +783,20 @@ function scoreRewardItem(
     }
   }
 
-  // PP Up & PP Max: huge permanent value for low-PP Carry nukes & 2-attack Setup/Recover Carries vs Wave 200 Pressure!
+  // PP Up & PP Max: huge permanent value for low-PP Carry nukes (Dragon Energy 5->8 PP, Fusion Flare 5->8 PP, Core Enforcer 10->16 PP!)
   const isPpMax = text.includes("pp_max") || text.includes("pp max");
   const isPpUp = !isPpMax && (text.includes("pp_up") || text.includes("pp up"));
   if (isPpMax || isPpUp) {
-    const carryMoves = carry?.getMoveset?.() ?? [];
-    const carryAttackCount = carryMoves.filter(pm => {
-      const mv = pm?.getMove?.();
-      return mv && mv.category !== MoveCategory.STATUS && (mv.power ?? 0) > 0;
-    }).length;
-    const carryNeedsPpUpgrade = carryMoves.some(pm => {
+    const carryNeedsPpUpgrade = (carry?.getMoveset?.() ?? []).some(pm => {
       const mv = pm?.getMove?.();
       const basePp = mv?.pp ?? 15;
       const ppUpCount = (pm as any)?.ppUp ?? 0;
-      return (
-        mv
-        && mv.category !== MoveCategory.STATUS
-        && (mv.power ?? 0) > 0
-        && (basePp <= 10 || (carryAttackCount <= 2 && basePp <= 15))
-        && ppUpCount < 3
-      );
+      return mv && mv.category !== MoveCategory.STATUS && (mv.power ?? 0) > 0 && basePp <= 10 && ppUpCount < 3;
     });
     if (isPpMax) {
-      score += carryNeedsPpUpgrade ? 85 : 36;
+      score += carryNeedsPpUpgrade ? 60 : 34;
     } else {
-      score += carryNeedsPpUpgrade ? 62 : 24;
+      score += carryNeedsPpUpgrade ? 44 : 22;
     }
   }
 
