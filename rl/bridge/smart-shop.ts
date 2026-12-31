@@ -1,5 +1,8 @@
 import type { BattleScene } from "#app/battle-scene";
+import { speciesDataRegistry } from "#app/global-species-data-registry";
+import { SpeciesFormChangeItemTrigger } from "#data/form-change-triggers";
 import { getTypeDamageMultiplier } from "#data/type";
+import { FormChangeItem } from "#enums/form-change-item";
 import { MoveCategory } from "#enums/move-category";
 import { PokeballType } from "#enums/pokeball";
 import { PokemonType } from "#enums/pokemon-type";
@@ -70,7 +73,87 @@ function hasWeatherOrTerrainSetter(mon: PlayerPokemon | undefined): boolean {
   });
 }
 
+function findPrimaryCarryIndex(party: PlayerPokemon[]): number {
+  let bestIdx = 0;
+  let bestScore = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < party.length; i++) {
+    const mon = party[i];
+    if (!mon) {
+      continue;
+    }
+    const bst: number = (mon.species as any)?.baseTotal ?? 300;
+    const lvl = mon.level ?? 5;
+    // True Hyper-Carry by BST & level (never fooled when a bench mon like Camerupt temporarily rotates into Slot 0!)
+    const score = bst + lvl * 1.5 + (i === 0 ? 20 : 0);
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
 let lastSelectedRewardItemId = "";
+
+const PHYSICAL_DUAL_MEGA_STONES = new Set<FormChangeItem>([
+  FormChangeItem.MEWTWONITE_X,
+  FormChangeItem.CHARIZARDITE_X,
+  FormChangeItem.RAICHUNITE_X,
+]);
+const SPECIAL_DUAL_MEGA_STONES = new Set<FormChangeItem>([
+  FormChangeItem.MEWTWONITE_Y,
+  FormChangeItem.CHARIZARDITE_Y,
+  FormChangeItem.RAICHUNITE_Y,
+]);
+
+function canMonMegaEvolve(mon: PlayerPokemon | undefined): boolean {
+  if (!mon?.species) {
+    return false;
+  }
+  try {
+    const formKey = mon.getFormKey?.() ?? "";
+    const changes = speciesDataRegistry.getFormChanges(mon.species.speciesId) ?? [];
+    return changes.some(fc => {
+      if (fc.preFormKey !== formKey || !fc.trigger?.hasTriggerType?.(SpeciesFormChangeItemTrigger)) {
+        return false;
+      }
+      const trig = fc.findTrigger(SpeciesFormChangeItemTrigger) as SpeciesFormChangeItemTrigger | null;
+      return Boolean(trig && trig.item > FormChangeItem.NONE && trig.item < FormChangeItem.BLUE_ORB);
+    });
+  } catch {
+    return false;
+  }
+}
+
+function isPhysicalCarryBuild(mon: PlayerPokemon | undefined): boolean {
+  if (!mon) {
+    return false;
+  }
+  const atk = mon.stats?.[Stat.ATK] ?? 10;
+  const spatk = mon.stats?.[Stat.SPATK] ?? 10;
+  let physScore = atk > spatk * 1.1 ? 2 : 0;
+  let specScore = spatk > atk * 1.1 ? 2 : 0;
+  for (const pm of mon.getMoveset?.() ?? []) {
+    const mv = pm?.getMove?.();
+    if (!mv) {
+      continue;
+    }
+    const name = String(mv.name ?? "").toLowerCase();
+    if (name === "photon geyser") {
+      continue;
+    }
+    if (mv.category === MoveCategory.PHYSICAL && (mv.power ?? 0) > 0) {
+      physScore += 1;
+    } else if (mv.category === MoveCategory.SPECIAL && (mv.power ?? 0) > 0) {
+      specScore += 1;
+    } else if (name === "swords dance" || name === "dragon dance" || name === "bulk up" || name === "coil") {
+      physScore += 2;
+    } else if (name === "calm mind" || name === "nasty plot" || name === "quiver dance" || name === "tail glow") {
+      specScore += 2;
+    }
+  }
+  return physScore > specScore;
+}
 
 /**
  * Execute a `SmartShopDecision`, supporting ALL 0..13 shop slots (Row 3 = 0..6, Row 2 = 7..13)
@@ -240,26 +323,28 @@ export function pickBestPartyTargetForItem(
 
   let bestIdx = eligible[0].idx;
   let bestScore = Number.NEGATIVE_INFINITY;
+  const carryIdx = findPrimaryCarryIndex(party);
 
   for (const { idx, mon, hpRatio, missingPp, zeroPpMoves } of eligible) {
     const bst: number = (mon.species as any)?.baseTotal ?? 300;
     const lvl = mon.level ?? 5;
+    const isCarry = idx === carryIdx;
     let score: number;
     if (isReviveItem) {
-      // Revive highest-value teammate first (Carry strongly prioritized even if rotated out of Slot 0!)
-      score = (idx === 0 ? 80 : 0) + lvl * 1.5 + bst * 0.25 - idx * 5;
+      // Revive highest-value teammate first (true Hyper-Carry strongly prioritized even if rotated out of Slot 0!)
+      score = (isCarry ? 120 : 0) + lvl * 1.5 + bst * 0.25 - idx * 4;
     } else if (isPpItem) {
-      // Give Ether/Elixir to the Carry / mon with the most 0-PP moves & missing PP!
-      score = zeroPpMoves * 120 + missingPp * 6 + bst * 0.2 + (idx === 0 ? 40 : 0);
+      // Give Ether/Elixir to the true Hyper-Carry / mon with the most 0-PP moves & missing PP!
+      score = zeroPpMoves * 120 + missingPp * 6 + bst * 0.2 + (isCarry ? 60 : 0);
     } else if (isHealItem) {
-      // Heal most injured mon, with strong priority for keeping Carry healthy
-      score = (1 - hpRatio) * 100 + (idx === 0 ? 25 : 0) + bst * 0.05 - idx * 3;
+      // Heal most injured mon, with strong priority for keeping true Hyper-Carry healthy
+      score = (1 - hpRatio) * 100 + (isCarry ? 35 : 0) + bst * 0.05 - idx * 2;
     } else {
-      // Power-up / Held Item / Rare Candy / Vitamin / TM -> funnel straight onto Hyper-Carry,
+      // Power-up / Held Item / Rare Candy / Vitamin / TM -> funnel straight onto true Hyper-Carry,
       // EXCEPT Mystical Rock which ONLY extends weather/terrain caused by its actual holder!
       const isMysticalRock = lastSelectedRewardItemId.includes("mystical_rock");
       const weatherSetterBonus = isMysticalRock && hasWeatherOrTerrainSetter(mon) ? 450 : 0;
-      score = (idx === 0 ? 150 : 0) + lvl * 1.2 + bst * 0.15 - idx * 14 + weatherSetterBonus;
+      score = (isCarry ? 180 : 0) + lvl * 1.2 + bst * 0.2 - idx * 8 + weatherSetterBonus;
     }
     if (score > bestScore) {
       bestScore = score;
@@ -532,14 +617,47 @@ function scoreRewardItem(
     return -180;
   }
 
-  // Mega Evolution / Gigantamax / Form Change / Evolution Items (huge Wave 100-200 power spikes!)
-  if (
-    text.includes("mega_bracelet")
-    || text.includes("dynamax_band")
+  // Mega Evolution / Primal Orbs / Gigantamax / Form Change Items (huge Wave 100-200 power spikes!)
+  // Note: Mega Stones & Primal Orbs are FormChangeItemModifierType (`type.formChangeItem`, constructor "FormChangeItemModifierType")!
+  const fcItem: FormChangeItem | undefined =
+    typeof type.formChangeItem === "number" && type.formChangeItem !== FormChangeItem.NONE
+      ? (type.formChangeItem as FormChangeItem)
+      : undefined;
+
+  if (fcItem !== undefined) {
+    const isCarryCompat = Boolean(carry && !carry.isFainted() && carry.isFormChangeItemCompatible?.(fcItem));
+    if (isCarryCompat) {
+      const carryIsPhys = isPhysicalCarryBuild(carry);
+      if (PHYSICAL_DUAL_MEGA_STONES.has(fcItem) && !carryIsPhys) {
+        // Skip wrong Mega X (e.g. Mewtwonite X / Charizardite X on Special Carry) -> wait for Mega Y!
+        score -= 30;
+      } else if (SPECIAL_DUAL_MEGA_STONES.has(fcItem) && carryIsPhys) {
+        // Skip wrong Mega Y on Physical Carry -> wait for Mega X!
+        score -= 30;
+      } else {
+        // S++ Carry Mega Stone / Primal Orb / Rusted Sword / Ultra Necrozium Z!
+        score += 120;
+      }
+    } else if (party.some(p => p && !p.isFainted() && p.isFormChangeItemCompatible?.(fcItem))) {
+      score += 65;
+    } else {
+      score += 20;
+    }
+  } else if (text.includes("mega_bracelet")) {
+    if (canMonMegaEvolve(carry)) {
+      score += 105;
+    } else if (party.some(p => p && !p.isFainted() && canMonMegaEvolve(p))) {
+      score += 65;
+    } else {
+      score += 15;
+    }
+  } else if (
+    text.includes("dynamax_band")
     || text.includes("tera_orb")
     || text.includes("mega_stone")
     || text.includes("max_mushroom")
     || text.includes("form_change")
+    || text.includes("formchangeitem")
     || text.includes("evolution_item")
   ) {
     score += 65;
@@ -789,9 +907,10 @@ export function pickSmartShopAction(
           0,
         ) / aliveMons.length
       : 0;
-  const slot0 = party[0];
+  const carryIdx = findPrimaryCarryIndex(party);
+  const slot0 = party[carryIdx] ?? party[0];
   const slot0Fainted = Boolean(slot0?.isFainted());
-  const lead = aliveMons[0];
+  const lead = slot0 && !slot0.isFainted() ? slot0 : aliveMons[0];
   const leadHpRatio = lead ? Math.max(0, lead.hp) / Math.max(1, lead.getMaxHp?.() ?? 1) : 0;
   const minHpRatio =
     aliveMons.length > 0

@@ -17,7 +17,7 @@ import type { MoveId } from "#enums/move-id";
 import type { Nature } from "#enums/nature";
 import { Passive as PassiveAttr } from "#enums/passive";
 import { PokemonType } from "#enums/pokemon-type";
-import type { SpeciesId } from "#enums/species-id";
+import { SpeciesId } from "#enums/species-id";
 import { EFFECTIVE_STATS, Stat } from "#enums/stat";
 import { VoucherType } from "#enums/voucher-type";
 import type { Variant } from "#sprites/variant";
@@ -938,7 +938,14 @@ export function buildStartersFromUnlockedPool(
   // 1. Slot 0: Pick the strongest Primary Carry (or honor RL_LEAD_SPECIES for controlled A/B Carry benchmarks)
   if (remainingPool.length > 0) {
     remainingPool.sort((a, b) => b.carryScore - a.carryScore);
-    const forcedLeadId = Number(globalThis?.process?.env?.RL_LEAD_SPECIES ?? 0);
+    const rawForcedLead = String(globalThis?.process?.env?.RL_LEAD_SPECIES ?? "").trim();
+    const forcedLeadNum = Number(rawForcedLead);
+    const forcedLeadId =
+      Number.isFinite(forcedLeadNum) && forcedLeadNum > 0
+        ? forcedLeadNum
+        : rawForcedLead
+          ? Number((SpeciesId as unknown as Record<string, number>)[rawForcedLead.toUpperCase()] ?? 0)
+          : 0;
     const forcedIdx =
       forcedLeadId > 0 ? remainingPool.findIndex(c => c.speciesId === forcedLeadId && c.cost <= remainingCost) : -1;
     const leadIdx = forcedIdx >= 0 ? forcedIdx : remainingPool.findIndex(c => c.cost <= remainingCost);
