@@ -49,6 +49,7 @@ interface SimMon {
   semiInvulnerable: boolean;
   bossSegments: number;
   bossSegmentIndex: number;
+  isWildBoss: boolean;
   stats: [number, number, number, number, number, number]; // HP, ATK, DEF, SPATK, SPDEF, SPD
   stages: [number, number, number, number, number, number]; // dummy0, ATK, DEF, SPATK, SPDEF, SPD
   status: StatusEffect;
@@ -913,12 +914,21 @@ function calcDamage(
   const rollFactor = isEnemyAttack ? 1.0 : 0.9;
   let dmg = base * stab * eff * wtMult * itemMult * specialMult * rollFactor * accMult;
 
-  // Boss HP Shield Bar capping (Wave 10, 195, 200 Eternatus); Multi Lens breaks through extra bars!
-  if (defender.bossSegments > 1 && defender.bossSegmentIndex >= 1 && attacker.multiLensStacks === 0) {
+  // Smooth continuous log2 Boss HP Shield Bar curve (matches PokéRogue's 2^n multi-bar break curve
+  // WITHOUT floor(log2) cliff: preserves gradient between 1.1x and 1.9x while accurately rewarding 2-3 bar nukes!)
+  if (defender.bossSegments > 1 && defender.bossSegmentIndex >= 1 && attacker.multiLensStacks === 0 && dmg > 0) {
     const segmentSize = defender.maxHp / defender.bossSegments;
     const shieldFloor = segmentSize * defender.bossSegmentIndex;
-    const maxAllowedThroughBar = Math.max(segmentSize * 0.25, defender.hp - shieldFloor + segmentSize * 0.15);
-    dmg = Math.min(dmg, maxAllowedThroughBar);
+    const remSegHp = Math.max(0, defender.hp - shieldFloor);
+    if (dmg > remSegHp) {
+      const leftover = dmg - remSegHp;
+      // At leftover = 2*seg (3x total = real 2-bar break), log2(3) * 0.63 ≈ 1.00 extra bar!
+      const smoothBypass = Math.min(
+        defender.bossSegmentIndex,
+        Math.log2(1 + leftover / Math.max(1, segmentSize)) * 0.63,
+      );
+      dmg = remSegHp + segmentSize * smoothBypass;
+    }
   }
 
   // Sturdy (ability OR passive) prevents OHKO from full HP (unless multi-hit, Multi Lens, or Mold Breaker)
@@ -1029,6 +1039,7 @@ function snapshotMon(
     : "";
   const bossSegments: number = (mon as any).isBoss?.() ? ((mon as any).bossSegments ?? 2) : 1;
   const bossSegmentIndex: number = (mon as any).isBoss?.() ? ((mon as any).bossSegmentIndex ?? 0) : 0;
+  const isWildBoss = bossSegments > 1 && !(mon as any).hasTrainer?.();
 
   // Read real held items from scene.modifiers (Leftovers, Shell Bell, Type Boosters, Multi Lens, Wide Lens, Air Balloon, Reviver Seed)
   let leftoversStacks = 0;
@@ -1115,6 +1126,7 @@ function snapshotMon(
     semiInvulnerable,
     bossSegments,
     bossSegmentIndex,
+    isWildBoss,
     stats: [
       mon.stats?.[Stat.HP] ?? maxHp,
       mon.stats?.[Stat.ATK] ?? 10,
@@ -1294,7 +1306,25 @@ function applyMoveEffect(
     defender.hp = Math.max(0, defender.hp - dmg);
     if (defender.bossSegments > 1 && defender.hp > 0) {
       const segSize = defender.maxHp / defender.bossSegments;
-      defender.bossSegmentIndex = Math.min(defender.bossSegmentIndex, Math.floor((defender.hp - 0.01) / segSize));
+      const prevSeg = defender.bossSegmentIndex;
+      const newSeg = Math.min(prevSeg, Math.floor((defender.hp - 0.01) / segSize));
+      defender.bossSegmentIndex = newSeg;
+      // Wild Bosses (including W200 Eternamax, NOT Trainer bosses) get a weighted-random stat boost on each bar break!
+      // Predict +1 to the Boss's highest non-maxed stat (highest weightedPick probability in PokéRogue).
+      if (defender.isWildBoss && newSeg < prevSeg) {
+        const barsBroken = prevSeg - newSeg;
+        let bestStat: Stat = Stat.SPD;
+        let bestStatVal = -1;
+        for (const st of [Stat.ATK, Stat.DEF, Stat.SPATK, Stat.SPDEF, Stat.SPD] as const) {
+          if (defender.stages[st] < 6 && defender.stats[st] > bestStatVal) {
+            bestStatVal = defender.stats[st];
+            bestStat = st;
+          }
+        }
+        if (bestStatVal > 0) {
+          defender.stages[bestStat] = clampStage(defender.stages[bestStat] + barsBroken);
+        }
+      }
     }
     if (
       RECOIL_MOVES.has(move.lowerName)
