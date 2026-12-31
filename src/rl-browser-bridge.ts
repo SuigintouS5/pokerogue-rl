@@ -309,14 +309,33 @@ export function installRlBrowserBridge(): void {
         cb(6, PartyOption.CANCEL);
         return;
       }
+      if (partyHandler?.partyUiMode !== PartyUiMode.FAINT_SWITCH) {
+        scene.ui?.processInput(Button.CANCEL);
+        return;
+      }
+    }
+
+    // Advance confirmation / option / message popups inside SelectModifierPhase (e.g. item applied / Rare Candy / Voucher)
+    if (
+      phaseName === "SelectModifierPhase"
+      && (uiMode === UiMode.CONFIRM || uiMode === UiMode.OPTION_SELECT || uiMode === UiMode.MESSAGE)
+    ) {
+      scene.ui?.processInput(Button.ACTION);
+      return;
     }
 
     // v3: Smart Shop Engine handles SelectModifierPhase directly in browser too!
     if (phaseName === "SelectModifierPhase" && uiMode === UiMode.MODIFIER_SELECT) {
+      const rewardOptions = (phase as any).typeOptions ?? [];
+      const modHandler = scene.ui?.handlers?.[UiMode.MODIFIER_SELECT] as any;
+      const hasCallback =
+        typeof modHandler?.onActionInput === "function" || typeof modHandler?.modifierSelectCallback === "function";
+      if (!hasCallback || rewardOptions.length === 0) {
+        return;
+      }
       const key = `${wave}:SelectModifierPhase:${shopPurchasesThisWave}:${scene.money ?? 0}`;
       if (key !== lastDecisionKey) {
         lastDecisionKey = key;
-        const rewardOptions = (phase as any).typeOptions ?? [];
         const pick = pickSmartShopAction(scene, rewardOptions, shopPurchasesThisWave, 2);
         if (
           pick.shopIndex !== undefined
