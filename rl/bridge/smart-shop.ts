@@ -636,11 +636,11 @@ function scoreRewardItem(
     if (isCarryCompat) {
       const carryIsPhys = isPhysicalCarryBuild(carry);
       if (PHYSICAL_DUAL_MEGA_STONES.has(fcItem) && !carryIsPhys) {
-        // Skip wrong Mega X (e.g. Mewtwonite X / Charizardite X on Special Carry) -> wait for Mega Y!
-        score -= 30;
+        // Strictly reject wrong Mega X (Rogue tier +75 - 120 = -45) on Special Carry -> wait for Mega Y!
+        score -= 120;
       } else if (SPECIAL_DUAL_MEGA_STONES.has(fcItem) && carryIsPhys) {
-        // Skip wrong Mega Y on Physical Carry -> wait for Mega X!
-        score -= 30;
+        // Strictly reject wrong Mega Y (Rogue tier +75 - 120 = -45) on Physical Carry -> wait for Mega X!
+        score -= 120;
       } else {
         // S++ Carry Mega Stone / Primal Orb / Rusted Sword / Ultra Necrozium Z!
         score += 120;
