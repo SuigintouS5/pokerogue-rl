@@ -2,6 +2,7 @@ import type { BattleScene } from "#app/battle-scene";
 import { TerrainType } from "#data/terrain";
 import { getTypeDamageMultiplier } from "#data/type";
 import { BattlerTagType } from "#enums/battler-tag-type";
+import { BerryType } from "#enums/berry-type";
 import { MoveCategory } from "#enums/move-category";
 import { PokemonType } from "#enums/pokemon-type";
 import { Stat } from "#enums/stat";
@@ -10,6 +11,7 @@ import { WeatherType } from "#enums/weather-type";
 import type { Pokemon } from "#field/pokemon";
 import {
   AttackTypeBoosterModifier,
+  BerryModifier,
   HitHealModifier,
   PokemonHeldItemModifier,
   TurnHealModifier,
@@ -56,6 +58,9 @@ interface SimMon {
   multiLensStacks: number;
   wideLensStacks: number;
   reviverSeed: boolean;
+  sitrusBerries: number;
+  lumBerries: number;
+  soulDewStacks: number;
   hasItem: boolean;
   turnCount: number;
   typeBoosts: Record<number, number>;
@@ -145,6 +150,14 @@ const WEIGHT_OR_SPEED_MOVES = new Set([
   "heat crash",
   "gyro ball",
   "electro ball",
+]);
+const ALWAYS_CRIT_MOVES = new Set([
+  "wicked blow",
+  "flower trick",
+  "surging strikes",
+  "storm throw",
+  "frost breath",
+  "zippy zap",
 ]);
 const BOUNCEABLE_STATUS_MOVES = new Set([
   "leech seed",
@@ -558,9 +571,11 @@ function calcDamage(
       atk *= 2.0;
     }
   }
-  const def = PSYSHOCK_MOVES.has(move.lowerName)
-    ? effStat(defender, Stat.DEF, ignoreDefStages)
-    : effStat(defender, isPhys ? Stat.DEF : Stat.SPDEF, ignoreDefStages);
+  const isAlwaysCrit = ALWAYS_CRIT_MOVES.has(move.lowerName);
+  const defStatIdx = PSYSHOCK_MOVES.has(move.lowerName) ? Stat.DEF : isPhys ? Stat.DEF : Stat.SPDEF;
+  // Always-Crit moves (Wicked Blow, Flower Trick, Surging Strikes, Storm Throw) ignore positive Def/SpDef boosts!
+  const ignorePosDef = isAlwaysCrit && (defender.stages[defStatIdx] ?? 0) > 0;
+  const def = effStat(defender, defStatIdx, ignoreDefStages || ignorePosDef);
 
   let power = basePower;
   // Group 3: Dynamic-power moves (Stored Power / Power Trip, Facade, Hex, Venoshock, Knock Off, Acrobatics)
@@ -654,13 +669,20 @@ function calcDamage(
     }
   }
 
-  // Group 6: Reflect / Light Screen / Aurora Veil halve damage (bypassed by Infiltrator!)
-  if (!hasAbility(attacker, "infiltrator")) {
+  // Group 6: Reflect / Light Screen / Aurora Veil halve damage (bypassed by Infiltrator or Always-Crit moves!)
+  if (!hasAbility(attacker, "infiltrator") && !isAlwaysCrit) {
     if (isPhys && enemyReflect) {
       specialMult *= 0.5;
     } else if (!isPhys && enemyLightScreen) {
       specialMult *= 0.5;
     }
+  }
+  // Upgrade #4: Always-Crit moves deal 1.5x, Multi Lens adds extra hits (+25% per stack!)
+  if (isAlwaysCrit) {
+    specialMult *= 1.5;
+  }
+  if (attacker.multiLensStacks > 0) {
+    specialMult *= 1 + 0.25 * attacker.multiLensStacks;
   }
 
   const base = (((2 * attacker.level) / 5 + 2) * power * (atk / def)) / 50 + 2;
@@ -770,6 +792,9 @@ function snapshotMon(scene: BattleScene, mon: Pokemon, partyIndex: number, check
   let multiLensStacks = 0;
   let wideLensStacks = 0;
   let reviverSeed = false;
+  let sitrusBerries = 0;
+  let lumBerries = 0;
+  let soulDewStacks = 0;
   let hasAirBalloon = false;
   let hasItem = false;
   const typeBoosts: Record<number, number> = {};
@@ -783,7 +808,13 @@ function snapshotMon(scene: BattleScene, mon: Pokemon, partyIndex: number, check
       hasItem = true;
       const stacks = Math.max(1, mod.getStackCount?.() ?? (mod as any).stackCount ?? 1);
       const idLower = String((mod.type as any)?.id ?? "").toLowerCase();
-      if (mod instanceof TurnHealModifier || idLower.includes("leftovers")) {
+      if (mod instanceof BerryModifier) {
+        if (mod.berryType === BerryType.SITRUS) {
+          sitrusBerries += stacks;
+        } else if (mod.berryType === BerryType.LUM) {
+          lumBerries += stacks;
+        }
+      } else if (mod instanceof TurnHealModifier || idLower.includes("leftovers")) {
         leftoversStacks += stacks;
       } else if (mod instanceof HitHealModifier || idLower.includes("shell_bell")) {
         shellBellStacks += stacks;
@@ -800,6 +831,8 @@ function snapshotMon(scene: BattleScene, mon: Pokemon, partyIndex: number, check
         hasAirBalloon = true;
       } else if (idLower.includes("reviver_seed")) {
         reviverSeed = true;
+      } else if (idLower.includes("soul_dew")) {
+        soulDewStacks += stacks;
       }
     }
   }
@@ -854,6 +887,9 @@ function snapshotMon(scene: BattleScene, mon: Pokemon, partyIndex: number, check
     multiLensStacks,
     wideLensStacks,
     reviverSeed,
+    sitrusBerries,
+    lumBerries,
+    soulDewStacks,
     hasItem,
     turnCount: Math.max(1, Number((mon as any).turnData?.turnCount ?? (mon as any).turnCount ?? 1)),
     typeBoosts,
@@ -1032,6 +1068,10 @@ function applyMoveEffect(
     if (defender.hp <= 0 && defender.reviverSeed) {
       defender.reviverSeed = false;
       defender.hp = defender.maxHp * 0.5;
+    } else if (defender.hp > 0 && defender.hp <= defender.maxHp * 0.5 && defender.sitrusBerries > 0) {
+      // Upgrade #2: Sitrus Berry heals +25% Max HP immediately when dropping <= 50% HP!
+      defender.sitrusBerries--;
+      defender.hp = Math.min(defender.maxHp, defender.hp + defender.maxHp * 0.25);
     }
     // On-KO snowball abilities (Moxie, Soul-Heart, Grim/Chilling Neigh, Beast Boost)
     if (defender.hp <= 0 && attacker.hp > 0) {
@@ -1129,6 +1169,11 @@ function applyMoveEffect(
       && !target.types.includes(PokemonType.STEEL)
     ) {
       target.status = StatusEffect.TOXIC;
+    }
+    // Upgrade #2: Lum Berry immediately cures newly inflicted status!
+    if (target.status !== StatusEffect.NONE && target.lumBerries > 0) {
+      target.lumBerries--;
+      target.status = StatusEffect.NONE;
     }
   }
 }
@@ -1682,7 +1727,7 @@ export function runAlphaBetaSearch(
   let timedOut = false;
   const tt = new Map<string, TtEntry>();
 
-  function searchMax(state: SimState, depth: number, alpha: number, beta: number): number {
+  function searchMax(state: SimState, depth: number, alpha: number, beta: number, qDepth = 0): number {
     nodesSearched++;
     if (nodesSearched >= maxNodes || (nodesSearched % 64 === 0 && Date.now() - startTime >= timeBudgetMs)) {
       timedOut = true;
@@ -1690,8 +1735,41 @@ export function runAlphaBetaSearch(
     }
 
     const term = isTerminal(state);
-    if (term.done || depth <= 0) {
+    if (term.done) {
       return evaluateState(state);
+    }
+    if (depth <= 0) {
+      // Upgrade #3: Quiescence Search (+2 ply) when either active mon is low HP (<35%) to resolve pending KOs!
+      const pAct = state.playerParty[state.pActive];
+      const eAct = state.enemyParty[state.eActive];
+      const isVolatile = pAct.hp / pAct.maxHp < 0.35 || eAct.hp / eAct.maxHp < 0.35;
+      if (!isVolatile || qDepth >= 2) {
+        return evaluateState(state);
+      }
+      const qActs = getOrderedPlayerActions(state, false).slice(0, 2);
+      const qEMoves = getOrderedEnemyMoves(state).slice(0, 1);
+      let qBest = evaluateState(state); // stand-pat baseline
+      if (qBest > alpha) {
+        alpha = qBest;
+      }
+      if (alpha >= beta) {
+        return qBest;
+      }
+      for (const qa of qActs) {
+        const next = simulateTurn(state, qa.action, qEMoves[0] ?? -1, false);
+        const val = searchMax(next, 0, alpha, beta, qDepth + 1);
+        if (val > qBest) {
+          qBest = val;
+        }
+        if (qBest > alpha) {
+          alpha = qBest;
+        }
+        if (alpha >= beta || timedOut) {
+          prunes++;
+          break;
+        }
+      }
+      return qBest;
     }
 
     const origAlpha = alpha;
@@ -1780,9 +1858,14 @@ export function runAlphaBetaSearch(
       const pMove = isMove ? rootPMon.moves[cand.action] : undefined;
       const effAcc = pMove ? getEffectiveAccuracy(rootPMon, pMove, rootEMon, rootState.weather) : 1.0;
 
+      const isSwitch = cand.action >= ACTION_RANGES.SWITCH_START && cand.action < ACTION_RANGES.BALL_T0_START;
+      // Upgrade #1: Realistic Bait/Pivot — when player switches, PokéRogue's enemy AI picks its best move against
+      // the OLD active mon (eMoves[0]), NOT mind-reading the incoming switch-in!
+      const enemyBranchMoves = isSwitch && eMoves.length > 0 ? [eMoves[0]] : eMoves.length > 0 ? eMoves : [-1];
+
       // Branch 1: HIT (or Switch)
       let worstHit = Number.POSITIVE_INFINITY;
-      for (const emIdx of eMoves.length > 0 ? eMoves : [-1]) {
+      for (const emIdx of enemyBranchMoves) {
         const nextState = simulateTurn(rootState, cand.action, emIdx, false);
         const val = searchMax(nextState, depth - 1, effAcc < 0.999 ? Number.NEGATIVE_INFINITY : alpha, worstHit);
         if (val < worstHit) {
@@ -2589,6 +2672,13 @@ export function runDoubleAlphaBetaSearch(
   let nodesSearched = 0;
   let prunes = 0;
   let timedOut = false;
+  // Upgrade #5: Transposition Table for Double Battle Joint Alpha-Beta Search!
+  const doubleTt = new Map<string, TtEntry>();
+  const makeDoubleStateKey = (st: DoubleSimState): string => {
+    const pHps = st.playerParty.map(m => Math.round((m.hp / m.maxHp) * 16)).join(",");
+    const eHps = st.enemyParty.map(m => Math.round((m.hp / m.maxHp) * 16)).join(",");
+    return `${st.pSlots[0]},${st.pSlots[1]}|${st.eSlots[0]},${st.eSlots[1]}|${pHps}|${eHps}|${st.turns}`;
+  };
 
   const searchDoubleMax = (state: DoubleSimState, depth: number, alpha: number, beta: number): number => {
     nodesSearched++;
@@ -2600,6 +2690,25 @@ export function runDoubleAlphaBetaSearch(
     const eAlive = state.enemyParty.some(m => m.hp > 0);
     if (depth <= 0 || !pAlive || !eAlive) {
       return evaluateDoubleState(state);
+    }
+
+    const origAlpha = alpha;
+    const dKey = makeDoubleStateKey(state);
+    const dCached = doubleTt.get(dKey);
+    if (dCached && dCached.depth >= depth) {
+      if (dCached.flag === 0) {
+        prunes++;
+        return dCached.value;
+      }
+      if (dCached.flag === 1 && dCached.value > alpha) {
+        alpha = dCached.value;
+      } else if (dCached.flag === 2 && dCached.value < beta) {
+        beta = dCached.value;
+      }
+      if (alpha >= beta) {
+        prunes++;
+        return dCached.value;
+      }
     }
 
     const s0Acts =
@@ -2634,6 +2743,9 @@ export function runDoubleAlphaBetaSearch(
         }
         if (alpha >= beta) {
           prunes++;
+          if (!timedOut && doubleTt.size < 4000) {
+            doubleTt.set(dKey, { depth, value: best, flag: 1 });
+          }
           return best;
         }
         if (timedOut) {
@@ -2641,7 +2753,27 @@ export function runDoubleAlphaBetaSearch(
         }
       }
     }
+    if (!timedOut && doubleTt.size < 4000) {
+      const flag: 0 | 1 | 2 = best <= origAlpha ? 2 : best >= beta ? 1 : 0;
+      doubleTt.set(dKey, { depth, value: best, flag });
+    }
     return best;
+  };
+
+  const getSlotActionAcc = (slot: 0 | 1, action: number): number => {
+    const pIdx = rootState.pSlots[slot];
+    if (pIdx < 0 || action < 0 || action >= ACTION_RANGES.SWITCH_START) {
+      return 1.0;
+    }
+    const isT1 = action >= ACTION_RANGES.MOVE_T1_START;
+    const mvIdx = isT1 ? action - ACTION_RANGES.MOVE_T1_START : action - ACTION_RANGES.MOVE_T0_START;
+    const mv = rootState.playerParty[pIdx]?.moves[mvIdx];
+    const eIdx = rootState.eSlots[isT1 ? 1 : 0] >= 0 ? rootState.eSlots[isT1 ? 1 : 0] : rootState.eSlots[0];
+    const target = eIdx >= 0 ? rootState.enemyParty[eIdx] : undefined;
+    if (!mv || !target) {
+      return 1.0;
+    }
+    return getEffectiveAccuracy(rootState.playerParty[pIdx], mv, target, rootState.weather);
   };
 
   let bestPairs = topPairs.map(p => ({ ...p, score: p.hint }));
@@ -2653,14 +2785,18 @@ export function runDoubleAlphaBetaSearch(
     const iterPairs: Array<{ a0: DoubleSlotAction; a1: DoubleSlotAction; hint: number; score: number }> = [];
 
     for (const pair of bestPairs) {
-      let worst = Number.POSITIVE_INFINITY;
+      const acc0 = getSlotActionAcc(0, pair.a0.action);
+      const acc1 = getSlotActionAcc(1, pair.a1.action);
+      const combinedAcc = Math.min(acc0, acc1);
+
+      let worstHit = Number.POSITIVE_INFINITY;
       for (const [e0c, e1c] of rootEResps) {
         const next = simulateDoubleTurn(rootState, pair.a0.action, pair.a1.action, e0c, e1c);
-        const val = searchDoubleMax(next, depth - 1, alpha, worst);
-        if (val < worst) {
-          worst = val;
+        const val = searchDoubleMax(next, depth - 1, combinedAcc < 0.999 ? Number.NEGATIVE_INFINITY : alpha, worstHit);
+        if (val < worstHit) {
+          worstHit = val;
         }
-        if (worst <= alpha) {
+        if (combinedAcc >= 0.999 && worstHit <= alpha) {
           prunes++;
           break;
         }
@@ -2671,9 +2807,32 @@ export function runDoubleAlphaBetaSearch(
       if (timedOut) {
         break;
       }
-      iterPairs.push({ ...pair, score: worst });
-      if (worst > alpha) {
-        alpha = worst;
+
+      // Upgrade #5: Expectiminimax Hit/Miss chance node for imperfect-accuracy moves in Double Battle!
+      let finalScore = worstHit;
+      if (combinedAcc < 0.999) {
+        const missAct0 = acc0 < 0.999 ? -1 : pair.a0.action;
+        const missAct1 = acc1 < 0.999 ? -1 : pair.a1.action;
+        let worstMiss = Number.POSITIVE_INFINITY;
+        for (const [e0c, e1c] of rootEResps) {
+          const missNext = simulateDoubleTurn(rootState, missAct0, missAct1, e0c, e1c);
+          const val = searchDoubleMax(missNext, Math.max(0, depth - 2), Number.NEGATIVE_INFINITY, worstMiss);
+          if (val < worstMiss) {
+            worstMiss = val;
+          }
+          if (timedOut) {
+            break;
+          }
+        }
+        if (timedOut) {
+          break;
+        }
+        finalScore = combinedAcc * worstHit + (1 - combinedAcc) * worstMiss;
+      }
+
+      iterPairs.push({ ...pair, score: finalScore });
+      if (finalScore > alpha) {
+        alpha = finalScore;
       }
     }
 
