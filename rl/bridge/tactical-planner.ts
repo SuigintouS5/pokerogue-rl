@@ -553,6 +553,8 @@ const RECHARGE_OR_CHARGE_MOVES = new Set([
   "dig",
   "dive",
   "bounce",
+  "future sight",
+  "doom desire",
 ]);
 
 const LOCK_IN_MOVES = new Set(["outrage", "petal dance", "thrash", "raging fury"]);

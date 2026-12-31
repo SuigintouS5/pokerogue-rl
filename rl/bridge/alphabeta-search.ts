@@ -244,6 +244,8 @@ const RECHARGE_MOVES = new Set([
 ]);
 
 const TWO_TURN_CHARGE_MOVES = new Set([
+  "future sight",
+  "doom desire",
   "sky attack",
   "razor wind",
   "solar beam",
