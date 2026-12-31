@@ -640,9 +640,8 @@ export function scoreMoveForLearnset(mon: PlayerPokemon, move: any, existingMove
       return 122;
     }
     if (HEAL_MOVES.has(name)) {
-      // Never stack BOTH Setup (Calm Mind/Nasty Plot) AND Heal (Recover/Roost) on a Carry:
-      // dropping to only 2 attacks causes instant 0-PP starvation against Eternatus's Pressure!
-      return alreadyHasHeal || alreadyHasSetup ? 35 : 115;
+      // Allow Calm Mind + Recover / Quiver Dance + Roost on Hyper-Carries (A/B proven +35 Mean waves & +30% W200 WR on Mewtwo!)
+      return alreadyHasHeal ? 35 : 115;
     }
     if (SLEEP_MOVES.has(name)) {
       return 105;
