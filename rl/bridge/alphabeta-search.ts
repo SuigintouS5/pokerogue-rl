@@ -1,4 +1,4 @@
-﻿import type { BattleScene } from "#app/battle-scene";
+import type { BattleScene } from "#app/battle-scene";
 import { TerrainType } from "#data/terrain";
 import { getTypeDamageMultiplier } from "#data/type";
 import { BattlerTagType } from "#enums/battler-tag-type";
@@ -100,6 +100,8 @@ export interface AlphaBetaResult {
   prunes: number;
   candidates: AlphaBetaCandidate[];
 }
+
+const IS_HEADLESS_NODE = typeof process !== "undefined" && Boolean((process as any).versions?.node);
 
 const PROTECT_MOVES = new Set([
   "protect",
@@ -2274,6 +2276,7 @@ export function runAlphaBetaSearch(
   }
 
   const startTime = Date.now();
+  const effectiveTimeBudgetMs = IS_HEADLESS_NODE ? Number.POSITIVE_INFINITY : timeBudgetMs;
   let nodesSearched = 0;
   let prunes = 0;
   let timedOut = false;
@@ -2281,7 +2284,10 @@ export function runAlphaBetaSearch(
 
   function searchMax(state: SimState, depth: number, alpha: number, beta: number, qDepth = 0): number {
     nodesSearched++;
-    if (nodesSearched >= maxNodes || (nodesSearched % 64 === 0 && Date.now() - startTime >= timeBudgetMs)) {
+    if (
+      nodesSearched >= maxNodes
+      || (!IS_HEADLESS_NODE && nodesSearched % 64 === 0 && Date.now() - startTime >= effectiveTimeBudgetMs)
+    ) {
       timedOut = true;
       return evaluateState(state);
     }
@@ -2519,6 +2525,7 @@ export function runSwitchAlphaBetaSearch(
   }
 
   const startTime = Date.now();
+  const effectiveTimeBudgetMs = IS_HEADLESS_NODE ? Number.POSITIVE_INFINITY : timeBudgetMs;
   let nodesSearched = 0;
   let prunes = 0;
   let timedOut = false;
@@ -2526,7 +2533,10 @@ export function runSwitchAlphaBetaSearch(
 
   function searchSwMax(state: SimState, depth: number, alpha: number, beta: number): number {
     nodesSearched++;
-    if (nodesSearched >= maxNodes || (nodesSearched % 64 === 0 && Date.now() - startTime >= timeBudgetMs)) {
+    if (
+      nodesSearched >= maxNodes
+      || (!IS_HEADLESS_NODE && nodesSearched % 64 === 0 && Date.now() - startTime >= effectiveTimeBudgetMs)
+    ) {
       timedOut = true;
       return evaluateState(state);
     }
@@ -3517,7 +3527,7 @@ export function runDoubleAlphaBetaSearch(
   jointPairs.sort((x, y) => y.hint - x.hint);
   const topPairs = jointPairs.slice(0, 14);
 
-  const deadline = Date.now() + timeBudgetMs;
+  const deadline = IS_HEADLESS_NODE ? Number.POSITIVE_INFINITY : Date.now() + timeBudgetMs;
   let nodesSearched = 0;
   let prunes = 0;
   let timedOut = false;
@@ -3531,7 +3541,7 @@ export function runDoubleAlphaBetaSearch(
 
   const searchDoubleMax = (state: DoubleSimState, depth: number, alpha: number, beta: number): number => {
     nodesSearched++;
-    if (nodesSearched >= maxNodes || (nodesSearched % 64 === 0 && Date.now() >= deadline)) {
+    if (nodesSearched >= maxNodes || (!IS_HEADLESS_NODE && nodesSearched % 64 === 0 && Date.now() >= deadline)) {
       timedOut = true;
       return evaluateDoubleState(state);
     }
