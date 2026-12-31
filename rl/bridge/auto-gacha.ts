@@ -880,8 +880,7 @@ export function buildStartersFromUnlockedPool(
       + vr * 6
       + abilityBonus
       + (avgIv / 31) * 12
-      + shinyLuck * 5
-      + Math.random() * 2.0;
+      + shinyLuck * 5;
 
     candidates.push({
       speciesId,

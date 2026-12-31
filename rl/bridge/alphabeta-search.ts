@@ -1536,16 +1536,18 @@ function getOrderedPlayerActions(
       }
       hint = pMon.hp / pMon.maxHp < 0.5 ? 90 : -30;
     } else if (USEFUL_STATUS_MOVES.has(mv.lowerName)) {
+      const isNonGhostCurse = mv.lowerName === "curse" && !pMon.types.includes(PokemonType.GHOST);
       const isSetup =
         PHYSICAL_SETUP_MOVES.has(mv.lowerName)
         || SPECIAL_SETUP_MOVES.has(mv.lowerName)
-        || mv.lowerName === "shell smash";
+        || mv.lowerName === "shell smash"
+        || isNonGhostCurse;
       // Never suicide-setup when walled (0 damage to enemy) or at low HP (<45%)!
       if (isSetup && (!hasDamagingOption || pMon.hp / pMon.maxHp < 0.45)) {
         continue;
       }
       // Never use a Physical setup move if we have no usable Physical damaging moves (or vice versa for Special setup!)
-      if (PHYSICAL_SETUP_MOVES.has(mv.lowerName)) {
+      if (PHYSICAL_SETUP_MOVES.has(mv.lowerName) || isNonGhostCurse) {
         const hasPhysMove = pMon.moves.some(
           m => m.usable && m.pp > 0 && m.category === MoveCategory.PHYSICAL && m.power > 0,
         );
