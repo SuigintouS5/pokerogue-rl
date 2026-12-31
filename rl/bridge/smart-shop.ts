@@ -438,6 +438,7 @@ function scoreRewardItem(
   wave: number,
   lowPpNeeded: boolean,
   carry?: PlayerPokemon,
+  multiMoveLowPp = false,
 ): number {
   const type = opt?.type as any;
   if (!type) {
@@ -643,7 +644,15 @@ function scoreRewardItem(
       score -= 10;
     }
   } else if (text.includes("elixir") || text.includes("ether")) {
-    score += lowPpNeeded ? 55 : 3;
+    const isElixir = text.includes("elixir");
+    if (multiMoveLowPp) {
+      // Carry has >= 2 moves at 0/low PP: Elixir/Ether in Free Rewards MUST beat regular Ultra/Rogue items!
+      score += isElixir ? 240 : 175;
+    } else if (lowPpNeeded) {
+      score += isElixir ? 125 : 105;
+    } else {
+      score += 3;
+    }
   }
 
   // X-Items: stat-matched to our Carry's Atk vs SpAtk, over the full 4-wave pre-Boss window (X-Items last 5 waves!)
@@ -736,6 +745,40 @@ export function pickSmartShopAction(
   // 1 & 2. Buy Cost-Efficient Revive, Heal, PP Restore, or Pre-Boss X-Items from Shop
   // Scan ALL shopOpts (0..shopOpts.length-1) so Revive, Max Revive, and Sacred Ash at slots 6+ are NEVER missed!
   if (shopPurchasesThisWave < effectiveMaxPurchases) {
+    // Emergency 0-PP Carry Refill BEFORE regular potions: a 100% HP Carry stuck on Struggle is dead weight!
+    if (lowPpNeeded && ppNeed.multiMoveLow) {
+      let bestPpIdx = -1;
+      let bestPpScore = -1;
+      for (let i = 0; i < shopOpts.length; i++) {
+        const opt = shopOpts[i];
+        const cost = opt?.cost ?? Number.POSITIVE_INFINITY;
+        const text = `${String(opt?.type?.name ?? "")} ${String((opt?.type as any)?.id ?? "")}`.toLowerCase();
+        if (!opt?.type || money < cost) {
+          continue;
+        }
+        const isMaxElixir = text.includes("max_elixir") || text.includes("max elixir");
+        const isElixir = !isMaxElixir && text.includes("elixir");
+        const isMaxEther = text.includes("max_ether") || text.includes("max ether");
+        const isEther = !isMaxEther && text.includes("ether");
+        if (!isMaxElixir && !isElixir && !isMaxEther && !isEther) {
+          continue;
+        }
+        const ppScore = isMaxElixir ? 220 : isElixir ? 190 : isMaxEther ? 120 : 100;
+        if (ppScore > bestPpScore) {
+          bestPpScore = ppScore;
+          bestPpIdx = i;
+        }
+      }
+      if (bestPpIdx >= 0) {
+        const opt = shopOpts[bestPpIdx];
+        return {
+          action: ACTION_RANGES.SHOP_START + Math.min(5, bestPpIdx),
+          shopIndex: bestPpIdx,
+          label: `Smart Shop: Mua ${opt.type.name} [0-PP Emergency] (${opt.cost}₽)`,
+        };
+      }
+    }
+
     if (needRevive) {
       // Cost-efficient revive choice:
       // - Sacred Ash ONLY when >= 3 mons are fainted (otherwise huge waste of money!)
@@ -939,6 +982,7 @@ export function pickSmartShopAction(
       wave,
       lowPpNeeded,
       slot0 ?? lead,
+      ppNeed.multiMoveLow,
     );
     if (score > bestScore) {
       bestScore = score;
@@ -946,21 +990,29 @@ export function pickSmartShopAction(
     }
   }
 
-  // Endgame Reroll:
+  // Endgame & Emergency 0-PP Reroll:
   // - Strictly AFTER Wave 195 (Waves 196..199): fish for X-Items / Master Ball / Reviver Seed / Multi Lens!
   // - Emergency Wave 164 Reroll (max 2): ONLY when sitting on >= 50,000₽ cash and no X-Item/S-tier reward before Evil Boss 2!
+  // - Emergency 0-PP Reroll (max 2, W110+): when Carry has >=2 moves empty/low PP and no Elixir/Ether rolled yet!
   const allowEndgameReroll = wave >= 196 && wave <= 199 && bestScore < 130;
   const allowW164Reroll = wave === 164 && bestScore < 115 && money >= 50000;
-  if (allowEndgameReroll || allowW164Reroll) {
+  const allowEmergencyPpReroll = ppNeed.multiMoveLow && wave >= 110 && bestScore < 180 && money >= 20000;
+  if (allowEndgameReroll || allowW164Reroll || allowEmergencyPpReroll) {
     const modPhase = scene.phaseManager?.getCurrentPhase?.() as any;
     const rerollCount: number = modPhase?.rerollCount ?? 0;
     const rerollCost: number =
       typeof modPhase?.getRerollCost === "function"
         ? modPhase.getRerollCost(Boolean((scene as any).lockModifierTiers))
         : -1;
-    const maxEndgameRerolls = wave === 199 ? 5 : allowW164Reroll ? 2 : 3;
+    const maxEndgameRerolls = wave === 199 ? 5 : allowW164Reroll || allowEmergencyPpReroll ? 2 : 3;
     const minCashNeeded =
-      wave === 199 ? rerollCost : allowW164Reroll ? Math.max(40000, rerollCost * 4) : rerollCost * 2.5;
+      wave === 199
+        ? rerollCost
+        : allowW164Reroll
+          ? Math.max(40000, rerollCost * 4)
+          : allowEmergencyPpReroll
+            ? Math.max(15000, rerollCost * 3)
+            : rerollCost * 2.5;
     if (rerollCost >= 0 && rerollCount < maxEndgameRerolls && money >= minCashNeeded) {
       return {
         action: ACTION_RANGES.REROLL,

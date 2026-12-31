@@ -905,7 +905,7 @@ function snapshotMon(scene: BattleScene, mon: Pokemon, partyIndex: number, check
     lumBerries,
     soulDewStacks,
     hasItem,
-    turnCount: Math.max(1, Number((mon as any).turnData?.turnCount ?? (mon as any).turnCount ?? 1)),
+    turnCount: Math.max(1, Number((mon as any).summonData?.waveTurnCount ?? (mon as any).turnCount ?? 1)),
     typeBoosts,
     moves,
   };
@@ -1660,17 +1660,17 @@ function getOrderedPlayerActions(
       if (!benchHasUsableMove) {
         continue;
       }
-      // Never voluntarily switch into a bench mon that gets OHKO'd on switch-in for 0 damage!
+      // Never voluntarily switch into a bench mon that gets OHKO'd on switch-in (using worst-case 1.0x enemy roll!)
       let worstSwitchInDmg = 0;
       for (const emv of eMon.moves) {
-        if (emv.power > 0) {
-          const d = calcDamage(eMon, emv, bench, state.weather, state.terrain);
+        if (emv.pp > 0 && emv.power > 0) {
+          const d = calcDamage(eMon, emv, bench, state.weather, state.terrain, false, false, false, true);
           if (d > worstSwitchInDmg) {
             worstSwitchInDmg = d;
           }
         }
       }
-      if (worstSwitchInDmg >= bench.hp * 0.95) {
+      if (worstSwitchInDmg >= bench.hp * 0.9) {
         continue;
       }
       actions.push({

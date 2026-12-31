@@ -751,9 +751,40 @@ function getSpeciesTypeMultiplier(atkType: PokemonType, defTypes: PokemonType[])
   return mult;
 }
 
+/**
+ * Compute the TRUE maximum final-evolution Base Stat Total (BST) for a starter species
+ * by traversing `speciesDataRegistry.getEvolutions(...)`, so stage-1 starters like Gible (300 -> 600 Garchomp)
+ * and Honedge (325 -> 500 Aegislash) are NEVER undervalued against single-stage mons like Durant (484)!
+ */
+function getFinalEvolutionBst(speciesId: SpeciesId): number {
+  let maxBst = speciesDataRegistry.getSpecies(speciesId)?.baseTotal ?? 300;
+  const visited = new Set<number>([speciesId]);
+  const queue: SpeciesId[] = [speciesId];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (!speciesDataRegistry.hasEvolutions(cur)) {
+      continue;
+    }
+    for (const evo of speciesDataRegistry.getEvolutions(cur) ?? []) {
+      const nextId = evo.speciesId;
+      if (nextId === undefined || visited.has(nextId)) {
+        continue;
+      }
+      visited.add(nextId);
+      const nextSp = speciesDataRegistry.getSpecies(nextId);
+      if (nextSp?.baseTotal && nextSp.baseTotal > maxBst) {
+        maxBst = nextSp.baseTotal;
+      }
+      queue.push(nextId);
+    }
+  }
+  return maxBst;
+}
+
 interface StarterCandidate {
   speciesId: SpeciesId;
   species: any;
+  finalBst: number;
   types: PokemonType[];
   cost: number;
   baseCost: number;
@@ -871,9 +902,10 @@ export function buildStartersFromUnlockedPool(
       );
     });
 
+    const finalBst = getFinalEvolutionBst(speciesId);
     const carryScore =
       baseCost * 16
-      + (species.baseTotal ?? 300) * 0.16
+      + finalBst * 0.22
       + (hasPassive ? 32 : 0)
       + unlockedEggMoves.length * 16
       + (hasSetupOrSpreadEggMove ? 24 : 0)
@@ -885,6 +917,7 @@ export function buildStartersFromUnlockedPool(
     candidates.push({
       speciesId,
       species,
+      finalBst,
       types,
       cost,
       baseCost,
@@ -929,7 +962,7 @@ export function buildStartersFromUnlockedPool(
     }
 
     const carry = chosen[0];
-    const lowBstCount = chosen.filter(m => (m.species?.baseTotal ?? 300) < 470 && m.baseCost < 4).length;
+    const lowBstCount = chosen.filter(m => m.finalBst < 490 && m.baseCost < 4).length;
     let bestIdx = -1;
     let bestSynergyScore = Number.NEGATIVE_INFINITY;
 
@@ -939,7 +972,7 @@ export function buildStartersFromUnlockedPool(
         continue;
       }
 
-      const isLowBstSupport = (c.species?.baseTotal ?? 300) < 470 && c.baseCost < 4;
+      const isLowBstSupport = c.finalBst < 490 && c.baseCost < 4;
       // Cap low-BST support/shiny filler slots to at most 2 so late-game team has strong high-BST Co-Carries!
       if (isLowBstSupport && lowBstCount >= 2 && remainingCost >= 3) {
         continue;
@@ -947,8 +980,15 @@ export function buildStartersFromUnlockedPool(
 
       let score = c.carryScore * 0.55;
       const hasPassiveCoCarry = Boolean(((starterData as any)[c.speciesId]?.passiveAttr ?? 0) & PassiveAttr.UNLOCKED);
-      // Slot 1 & Slot 2: lock in 2 real Passive Co-Carries (baseCost >= 4 pseudo-legendaries like Garchomp/Aegislash,
-      // or baseCost === 3 Passive+4-Egg starters like Cinderace/Skeledirge/Blaziken) BEFORE spending slots on Pickup/Shiny!
+      // Budget-efficiency guard: never let Slot 1 hog 100% of remaining budget (e.g. 5+5 = only 2 starters,
+      // leaving 0 budget for 3rd Co-Carry, Pickup, and Shiny Luck!). Reserve >=2 cost at Slot 1 and >=0.5 at Slot 2.
+      if (chosen.length === 1 && remainingCost >= 4 && c.cost > remainingCost - 2) {
+        score -= 150;
+      } else if (chosen.length === 2 && remainingCost >= 2 && c.cost > remainingCost - 0.5) {
+        score -= 90;
+      }
+      // Slot 1 & Slot 2: lock in 2 cost-efficient Passive Co-Carries (cost 1-3 pseudo-legendaries like Garchomp/Aegislash,
+      // or Passive+Egg starters like Cinderace/Skeledirge/Blaziken) BEFORE spending slots on Pickup/Shiny!
       // Exception: if an 8-cost Hyper-Carry leaves <= 2.5 budget, pack cheap 0.25-1.0 cost Shiny/Utility supports.
       if (remainingCost <= 2.5 && chosen.length <= 2) {
         if (c.cost <= 0.5) {
@@ -957,10 +997,11 @@ export function buildStartersFromUnlockedPool(
           score += 25;
         }
       } else if (chosen.length <= 2) {
+        const costEffBonus = c.cost <= 2 ? 25 : c.cost <= 3 ? 10 : 0;
         if (c.baseCost >= 4) {
-          score += hasPassiveCoCarry ? 125 : 80;
+          score += (hasPassiveCoCarry ? 125 : 80) + costEffBonus;
         } else if (c.baseCost === 3 && hasPassiveCoCarry && c.unlockedEggMoves.length >= 3) {
-          score += 95;
+          score += 95 + costEffBonus;
         }
       }
       if (c.hasPokerus && !teamHasPokerus) {
