@@ -1903,11 +1903,7 @@ const USEFUL_STATUS_MOVES = new Set([
   "powder",
   "stealth rock",
   "spikes",
-  "protect",
-  "detect",
   "king's shield",
-  "spiky shield",
-  "baneful bunker",
   "curse",
   "toxic",
   "will-o-wisp",
@@ -1983,7 +1979,7 @@ function evaluateState(state: SimState): number {
       : 0;
 
   const hazardBonus =
-    eAlive >= 3 ? (state.enemyStealthRock ? 65 * (eAlive - 1) : 0) + state.enemySpikes * 28 * (eAlive - 1) : 0;
+    eAlive >= 3 ? (state.enemyStealthRock ? 28 * (eAlive - 1) : 0) + state.enemySpikes * 14 * (eAlive - 1) : 0;
 
   // Strongly value killing enemies (-eAlive*520, -eHpSum*520), Boss DoT, Hazards, and tempo (-turns*40)
   // so Alpha-Beta never stalls with status moves to push Enemy #2 behind the depth-3 horizon!
@@ -2083,10 +2079,12 @@ function getOrderedPlayerActions(
           continue;
         }
       }
-      // Never spam Protect twice in a row (33% fail rate) or waste Stealth Rock / Spikes when already up or <=1 enemy!
+      // Only allow King's Shield on Aegislash (Stance Change) in 1v1; avoid generic Protect horizon-stalling!
       if (
         PROTECT_MOVES.has(mv.lowerName)
-        && (pMon.protectedLastTurn || (eMon.hp / eMon.maxHp < 0.35 && hasDamagingOption))
+        && (pMon.protectedLastTurn
+          || !hasAbility(pMon, "stance change")
+          || (eMon.hp / eMon.maxHp < 0.35 && hasDamagingOption))
       ) {
         continue;
       }
@@ -2411,45 +2409,23 @@ export function runAlphaBetaSearch(
     const iterCandidates: AlphaBetaCandidate[] = [];
     let alpha = Number.NEGATIVE_INFINITY;
     const eMoves = getOrderedEnemyMoves(rootState);
-    // Controlled Root-Only Immunity Bait/Pivot: identify enemy's top threat against our CURRENT mon
-    const preSwitchTopIdx = eMoves[0] ?? -1;
-    const preSwitchTopMove = preSwitchTopIdx >= 0 ? rootEMon.moves[preSwitchTopIdx] : undefined;
-    const preSwitchThreatDmg =
-      preSwitchTopMove && preSwitchTopMove.power > 0
-        ? calcDamage(
-            rootEMon,
-            preSwitchTopMove,
-            rootPMon,
-            rootState.weather,
-            rootState.terrain,
-            false,
-            false,
-            false,
-            true,
-          )
-        : 0;
 
     for (const cand of bestCandidates) {
       const isMove = cand.action >= ACTION_RANGES.MOVE_T0_START && cand.action < ACTION_RANGES.SWITCH_START;
-      const isSwitch = cand.action >= ACTION_RANGES.SWITCH_START && cand.action < ACTION_RANGES.BALL_T0_START;
       const pMove = isMove ? rootPMon.moves[cand.action] : undefined;
       const effAcc = pMove ? getEffectiveAccuracy(rootPMon, pMove, rootEMon, rootState.weather) : 1.0;
 
-      // Branch 1: HIT (or Switch) — always check worst-case enemy moves to prevent fake 0-damage switch loops!
+      // Branch 1: HIT (or Switch) — always check pure worst-case enemy moves (A/B proven: Bait/Pivot blending causes switch loops!)
       let worstHit = Number.POSITIVE_INFINITY;
-      let preSwitchVal: number | null = null;
       for (const emIdx of eMoves.length > 0 ? eMoves : [-1]) {
         const nextState = simulateTurn(rootState, cand.action, emIdx, false);
         const val = searchMax(nextState, depth - 1, effAcc < 0.999 ? Number.NEGATIVE_INFINITY : alpha, worstHit);
-        if (emIdx === preSwitchTopIdx) {
-          preSwitchVal = val;
-        }
         if (val < worstHit) {
           worstHit = val;
         }
-        if (effAcc >= 0.999 && !isSwitch && worstHit <= alpha) {
+        if (effAcc >= 0.999 && worstHit <= alpha) {
           prunes++;
-          break; // Exact Alpha cutoff for 100%-acc moves!
+          break; // Exact Alpha cutoff for 100%-acc moves & switches!
         }
         if (timedOut) {
           break;
@@ -2457,23 +2433,6 @@ export function runAlphaBetaSearch(
       }
       if (timedOut) {
         break;
-      }
-
-      // Controlled Immunity Bait/Pivot (ROOT ONLY, when current mon is genuinely threatened >=45% HP
-      // AND switch-in is IMMUNE 0x or 4x-resists <=0.25x the enemy's top move — mathematically loop-free!):
-      if (isSwitch && preSwitchVal !== null && preSwitchTopMove && preSwitchThreatDmg >= rootPMon.hp * 0.45) {
-        const swSlot = cand.action - ACTION_RANGES.SWITCH_START;
-        const swMon = rootState.playerParty[swSlot];
-        if (swMon) {
-          const swEff = abilityTypeMultiplier(
-            preSwitchTopMove.type,
-            swMon,
-            typeEff(preSwitchTopMove.type, swMon.types),
-          );
-          if (swEff <= 0.25) {
-            worstHit = 0.35 * preSwitchVal + 0.65 * worstHit;
-          }
-        }
       }
 
       // Branch 2: MISS (Expectiminimax chance node for <100% accuracy moves!)
