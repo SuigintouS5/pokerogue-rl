@@ -1324,10 +1324,15 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
         applyMoveEffect(eMon, eMove, pMon, next.weather, next.terrain, false, false, true);
       }
     } else {
+      const pHpBeforeEnemy = pMon.hp;
       if (eMove && eMon.hp > 0 && pMon.hp > 0 && eMon.status !== StatusEffect.SLEEP) {
         applyMoveEffect(eMon, eMove, pMon, next.weather, next.terrain, false, false, true);
       }
-      executePlayerMove();
+      // Focus Punch (-3 priority) loses focus and deals 0 damage if the user took any direct damage this turn!
+      const lostFocus = pMove?.lowerName === "focus punch" && pMon.hp < pHpBeforeEnemy;
+      if (!lostFocus) {
+        executePlayerMove();
+      }
     }
 
     // Recharge moves (Eternabeam, Hyper Beam, Giga Impact...): if the battle is NOT over after the hit,

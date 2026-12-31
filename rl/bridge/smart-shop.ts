@@ -472,6 +472,11 @@ function scoreRewardItem(
     score += hasEnoughBalls ? -20 : totalBalls < 5 ? 12 : 0;
   }
 
+  // Never pick DNA Splicer blindly: random fusion destroys Mega Evolution, Passive Ability, and optimal Carry movesets!
+  if (text.includes("dna_splicer") || text.includes("dna splicer")) {
+    return -180;
+  }
+
   // Mega Evolution / Gigantamax / Form Change / Evolution Items (huge Wave 100-200 power spikes!)
   if (
     text.includes("mega_bracelet")
