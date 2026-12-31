@@ -931,9 +931,10 @@ export function pickSmartShopAction(
       : 0;
   const wave = battle?.waveIndex ?? 1;
   // Cover EVERY Gym/Boss wave (10, 20, ..., 200), EVERY Rival (8, 25, 55, 95, 145, 195),
-  // EVERY Evil Team Admin/Boss (114, 115, 164, 165), and EVERY Elite Four / Champion (182, 184, 186, 188, 190)!
+  // EVERY Evil Team Grunt/Admin/Boss (35, 62, 64, 66, 112, 114, 115, 164, 165), and EVERY Elite Four / Champion (182..190)!
   const upcomingMajorFight =
-    wave % 10 === 9 || new Set([7, 24, 54, 94, 113, 114, 144, 163, 164, 181, 183, 185, 187, 194]).has(wave);
+    wave % 10 === 9
+    || new Set([7, 24, 34, 54, 61, 63, 65, 94, 111, 113, 114, 144, 163, 164, 181, 183, 185, 187, 194]).has(wave);
   // Before major Boss/Evil/Rival/E4 waves, allow buying up to 8 revives/heals so a rich team enters at full 6/6 HP!
   const effectiveMaxPurchases = upcomingMajorFight ? 8 : Math.max(maxShopPurchasesPerWave, slot0Fainted ? 3 : 2);
   const healThreshold = upcomingMajorFight ? 0.85 : 0.55;

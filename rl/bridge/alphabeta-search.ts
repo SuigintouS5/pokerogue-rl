@@ -2362,6 +2362,8 @@ export function runAlphaBetaSearch(
   let prunes = 0;
   let timedOut = false;
   const tt = new Map<string, TtEntry>();
+  // Stockfish Killer Moves table (2 killer actions per depth that recently caused beta-cutoffs)
+  const killers: [number, number][] = Array.from({ length: maxDepth + 4 }, () => [-1, -1]);
 
   function searchMax(state: SimState, depth: number, alpha: number, beta: number, qDepth = 0): number {
     nodesSearched++;
@@ -2431,12 +2433,34 @@ export function runAlphaBetaSearch(
     }
 
     const pActions = getOrderedPlayerActions(state, depth >= 2);
-    // Stockfish TT Move Ordering: try previously-best TT action FIRST to maximize Alpha-Beta cutoffs!
-    if (cached && cached.bestAction !== undefined && cached.bestAction >= 0 && pActions.length > 1) {
-      const pvIdx = pActions.findIndex(a => a.action === cached.bestAction);
-      if (pvIdx > 0) {
-        const [pvAct] = pActions.splice(pvIdx, 1);
-        pActions.unshift(pvAct);
+    // Stockfish Move Ordering: TT PV action FIRST, then Killer Moves at this depth, to maximize Alpha-Beta cutoffs!
+    if (pActions.length > 1) {
+      let insertAt = 0;
+      if (cached && cached.bestAction !== undefined && cached.bestAction >= 0) {
+        const pvIdx = pActions.findIndex(a => a.action === cached.bestAction);
+        if (pvIdx > insertAt) {
+          const [pvAct] = pActions.splice(pvIdx, 1);
+          pActions.splice(insertAt, 0, pvAct);
+          insertAt++;
+        } else if (pvIdx === insertAt) {
+          insertAt++;
+        }
+      }
+      const depthKillers = killers[depth];
+      if (depthKillers) {
+        for (const kAct of depthKillers) {
+          if (kAct < 0) {
+            continue;
+          }
+          const kIdx = pActions.findIndex((a, idx) => idx >= insertAt && a.action === kAct);
+          if (kIdx > insertAt) {
+            const [kItem] = pActions.splice(kIdx, 1);
+            pActions.splice(insertAt, 0, kItem);
+            insertAt++;
+          } else if (kIdx === insertAt) {
+            insertAt++;
+          }
+        }
       }
     }
     const eMoves = getOrderedEnemyMoves(state);
@@ -2472,6 +2496,11 @@ export function runAlphaBetaSearch(
       }
       if (alpha >= beta) {
         prunes++;
+        const dk = killers[depth];
+        if (dk && dk[0] !== pa.action) {
+          dk[1] = dk[0];
+          dk[0] = pa.action;
+        }
         break; // Beta cutoff!
       }
       if (timedOut) {
@@ -3657,45 +3686,62 @@ export function runDoubleAlphaBetaSearch(
       state.pSlots[1] >= 0 ? getDoubleSlotActions(state, 1, false, 3) : [{ action: -1, label: "-", hint: 0 }];
     const eResps = getDoubleEnemyResponses(state);
 
-    let best = Number.NEGATIVE_INFINITY;
+    // Double-Battle TT PV-first ordering: try previously-best (a0, a1) pair FIRST to maximize beta-cutoffs!
+    const pairs: [DoubleSlotAction, DoubleSlotAction][] = [];
     for (const a0 of s0Acts) {
       for (const a1 of s1Acts) {
-        let worst = Number.POSITIVE_INFINITY;
-        for (const [e0c, e1c] of eResps) {
-          const next = simulateDoubleTurn(state, a0.action, a1.action, e0c, e1c);
-          const val = searchDoubleMax(next, depth - 1, alpha, Math.min(beta, worst));
-          if (val < worst) {
-            worst = val;
-          }
-          if (worst <= alpha) {
-            prunes++;
-            break;
-          }
-          if (timedOut) {
-            break;
-          }
+        pairs.push([a0, a1]);
+      }
+    }
+    if (dCached && dCached.bestAction !== undefined && pairs.length > 1) {
+      const pvA0 = Math.floor(dCached.bestAction / 100) - 1;
+      const pvA1 = (dCached.bestAction % 100) - 1;
+      const pvIdx = pairs.findIndex(([a0, a1]) => a0.action === pvA0 && a1.action === pvA1);
+      if (pvIdx > 0) {
+        const [pvPair] = pairs.splice(pvIdx, 1);
+        pairs.unshift(pvPair);
+      }
+    }
+
+    let best = Number.NEGATIVE_INFINITY;
+    let bestEncoded = pairs.length > 0 ? (pairs[0][0].action + 1) * 100 + (pairs[0][1].action + 1) : undefined;
+    for (const [a0, a1] of pairs) {
+      let worst = Number.POSITIVE_INFINITY;
+      for (const [e0c, e1c] of eResps) {
+        const next = simulateDoubleTurn(state, a0.action, a1.action, e0c, e1c);
+        const val = searchDoubleMax(next, depth - 1, alpha, Math.min(beta, worst));
+        if (val < worst) {
+          worst = val;
         }
-        if (worst > best) {
-          best = worst;
-        }
-        if (best > alpha) {
-          alpha = best;
-        }
-        if (alpha >= beta) {
+        if (worst <= alpha) {
           prunes++;
-          if (!timedOut && doubleTt.size < 4000) {
-            doubleTt.set(dKey, { depth, value: best, flag: 1 });
-          }
-          return best;
+          break;
         }
         if (timedOut) {
-          return best;
+          break;
         }
+      }
+      if (worst > best) {
+        best = worst;
+        bestEncoded = (a0.action + 1) * 100 + (a1.action + 1);
+      }
+      if (best > alpha) {
+        alpha = best;
+      }
+      if (alpha >= beta) {
+        prunes++;
+        if (!timedOut && doubleTt.size < 4000) {
+          doubleTt.set(dKey, { depth, value: best, flag: 1, bestAction: bestEncoded });
+        }
+        return best;
+      }
+      if (timedOut) {
+        return best;
       }
     }
     if (!timedOut && doubleTt.size < 4000) {
       const flag: 0 | 1 | 2 = best <= origAlpha ? 2 : best >= beta ? 1 : 0;
-      doubleTt.set(dKey, { depth, value: best, flag });
+      doubleTt.set(dKey, { depth, value: best, flag, bestAction: bestEncoded });
     }
     return best;
   };
