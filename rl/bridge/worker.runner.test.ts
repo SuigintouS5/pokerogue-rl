@@ -401,9 +401,20 @@ class HeadlessPokeRogueSession {
             }
 
             if (this.retriesUsedOnWave < 3) {
-              // Stage 1: ban Turn-1 action to shift seeded RNG early
+              // Stage 1: ban Turn-1 action to shift seeded RNG early.
+              // Smart Turn-1 OHKO Retry: if our lead died immediately on Turn 1 using a regular move (0..3),
+              // ban ALL 4 regular moves so Retry #1 immediately pivots to a defensive tank instead of dying 3x!
               const t0Set = this.bannedByTurn.get(0) ?? new Set<number>();
-              t0Set.add(this.waveTurnActions[0].action);
+              const t0Act = this.waveTurnActions[0].action;
+              const diedOnTurn1 =
+                this.waveTurnActions.length >= 2 && this.waveTurnActions[1].aliveBefore < initialAlive;
+              if (diedOnTurn1 && t0Act >= ACTION_RANGES.MOVE_T0_START && t0Act < ACTION_RANGES.MOVE_T1_START) {
+                for (let m = 0; m < 4; m++) {
+                  t0Set.add(ACTION_RANGES.MOVE_T0_START + m);
+                }
+              } else {
+                t0Set.add(t0Act);
+              }
               this.bannedByTurn.set(0, t0Set);
               this.forcedTurn1Action = null;
             } else {

@@ -647,16 +647,16 @@ function scoreRewardItem(
   }
 
   // X-Items: stat-matched to our Carry's Atk vs SpAtk, over the full 4-wave pre-Boss window (X-Items last 5 waves!)
-  // Strong (+68) before Evil Team Boss 2 (W165 — #1 bottleneck!) and (+92) on E4 -> Rayquaza 195 -> Eternatus 200!
+  // Strong (+72) before Evil Admin/Boss 1 (W114-115), (+82) before Evil Boss 2 (W165), and (+92) on E4 -> Rayquaza 195 -> Eternatus 200!
   if (isCombatXItem(text)) {
     if (!isXItemMatchingCarry(text, carry)) {
       score -= 15;
     } else if (ENDGAME_X_WAVES.has(wave)) {
       score += 92;
     } else if (EVIL_BOSS2_X_WAVES.has(wave)) {
-      score += 68;
+      score += 82;
     } else if (MID_BOSS_X_WAVES.has(wave)) {
-      score += 42;
+      score += 72;
     }
   }
 
@@ -946,17 +946,21 @@ export function pickSmartShopAction(
     }
   }
 
-  // Endgame Reroll (strictly AFTER Wave 195: Waves 196..199 only!)
-  // Spend leftover cash fishing for Carry-matched X-Items, Master Ball, Reviver Seed, Multi Lens before Wave 200 Eternatus!
-  if (wave >= 196 && wave <= 199 && bestScore < 130) {
+  // Endgame Reroll:
+  // - Strictly AFTER Wave 195 (Waves 196..199): fish for X-Items / Master Ball / Reviver Seed / Multi Lens!
+  // - Emergency Wave 164 Reroll (max 2): ONLY when sitting on >= 50,000₽ cash and no X-Item/S-tier reward before Evil Boss 2!
+  const allowEndgameReroll = wave >= 196 && wave <= 199 && bestScore < 130;
+  const allowW164Reroll = wave === 164 && bestScore < 115 && money >= 50000;
+  if (allowEndgameReroll || allowW164Reroll) {
     const modPhase = scene.phaseManager?.getCurrentPhase?.() as any;
     const rerollCount: number = modPhase?.rerollCount ?? 0;
     const rerollCost: number =
       typeof modPhase?.getRerollCost === "function"
         ? modPhase.getRerollCost(Boolean((scene as any).lockModifierTiers))
         : -1;
-    const maxEndgameRerolls = wave === 199 ? 5 : 3;
-    const minCashNeeded = wave === 199 ? rerollCost : rerollCost * 2.5;
+    const maxEndgameRerolls = wave === 199 ? 5 : allowW164Reroll ? 2 : 3;
+    const minCashNeeded =
+      wave === 199 ? rerollCost : allowW164Reroll ? Math.max(40000, rerollCost * 4) : rerollCost * 2.5;
     if (rerollCost >= 0 && rerollCount < maxEndgameRerolls && money >= minCashNeeded) {
       return {
         action: ACTION_RANGES.REROLL,

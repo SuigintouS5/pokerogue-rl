@@ -9,7 +9,7 @@ import { PokemonType } from "#enums/pokemon-type";
 import { Stat } from "#enums/stat";
 import { StatusEffect } from "#enums/status-effect";
 import type { EnemyPokemon, PlayerPokemon, Pokemon } from "#field/pokemon";
-import { runAlphaBetaSearch, runDoubleAlphaBetaSearch } from "./alphabeta-search";
+import { runAlphaBetaSearch, runDoubleAlphaBetaSearch, runSwitchAlphaBetaSearch } from "./alphabeta-search";
 import { ACTION_RANGES, type RlInferenceResponse } from "./protocol";
 import { computePartyMemberKeepValue } from "./smart-shop";
 
@@ -1215,17 +1215,28 @@ export function planOptimalAction(
   } else if (phaseName === "SwitchPhase") {
     const battlerCount = battle?.getBattlerCount?.() ?? 1;
     const aliveEnemies = enemyField.filter((e): e is EnemyPokemon => Boolean(e && !e.isFainted()));
-    for (let i = battlerCount; i < party.length && i < 6; i++) {
-      const bench = party[i];
-      if (!bench || bench.isFainted() || bench.isOnField?.()) {
-        continue;
+    // Upgrade #1: Use 3-turn Stockfish Alpha-Beta Search for 1v1 forced switches (replaces 1-ply heuristic!)
+    if (!battle?.double && aliveEnemies.length === 1) {
+      const swAb = runSwitchAlphaBetaSearch(scene, 3, 20, 2500);
+      if (swAb && swAb.candidates.length > 0) {
+        for (const c of swAb.candidates) {
+          candidates.push({ action: c.action, score: c.score, label: `${c.label} (sw·d${swAb.depthReached})` });
+        }
       }
-      const matchup = evaluateMonMatchup(bench, aliveEnemies, false);
-      candidates.push({
-        action: ACTION_RANGES.SWITCH_START + i,
-        score: matchup,
-        label: `Tung ${bench.name ?? `Slot ${i + 1}`}`,
-      });
+    }
+    if (candidates.length === 0) {
+      for (let i = battlerCount; i < party.length && i < 6; i++) {
+        const bench = party[i];
+        if (!bench || bench.isFainted() || bench.isOnField?.()) {
+          continue;
+        }
+        const matchup = evaluateMonMatchup(bench, aliveEnemies, false);
+        candidates.push({
+          action: ACTION_RANGES.SWITCH_START + i,
+          score: matchup,
+          label: `Tung ${bench.name ?? `Slot ${i + 1}`}`,
+        });
+      }
     }
   } else if (phaseName === "LearnMovePhase") {
     const phase = scene.phaseManager.getCurrentPhase() as any;
