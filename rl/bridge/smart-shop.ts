@@ -1,4 +1,4 @@
-import type { BattleScene } from "#app/battle-scene";
+﻿import type { BattleScene } from "#app/battle-scene";
 import { speciesDataRegistry } from "#app/global-species-data-registry";
 import { SpeciesFormChangeItemTrigger } from "#data/form-change-triggers";
 import { getTypeDamageMultiplier } from "#data/type";
@@ -478,8 +478,10 @@ export function pickBestBiomeOptionIndex(scene: BattleScene, options: Array<{ la
 function getCarryPpNeed(
   aliveMons: PlayerPokemon[],
   wave = 1,
-): { needed: boolean; multiMoveLow: boolean; hasEmptyEmergency: boolean } {
+): { needed: boolean; multiMoveLow: boolean; hasEmptyEmergency: boolean; preBossTopUp: boolean } {
   const isEndgamePreBoss = wave === 194 || wave === 199;
+  const isPreBossTopUpWave =
+    isEndgamePreBoss || wave === 113 || wave === 114 || wave === 163 || wave === 164 || (wave >= 181 && wave <= 189);
   // Sort by BST desc so our true Hyper-Carry (e.g. Mewtwo / Magearna / Mega Latias) is ALWAYS checked even if rotated to Slot 2..5!
   const sorted = [...aliveMons].sort(
     (a, b) => ((b.species as any)?.baseTotal ?? 300) - ((a.species as any)?.baseTotal ?? 300),
@@ -487,6 +489,7 @@ function getCarryPpNeed(
   let needed = false;
   let maxLowMovesOnOneMon = 0;
   let hasEmptyEmergency = false;
+  let preBossTopUp = false;
 
   for (let rank = 0; rank < sorted.length; rank++) {
     const mon = sorted[rank];
@@ -509,6 +512,9 @@ function getCarryPpNeed(
       } else if (curPp / maxPp < 0.35 || (isEndgamePreBoss && isTopCarry && maxPp <= 10 && curPp < maxPp)) {
         lowMoves++;
       }
+      if (isPreBossTopUpWave && rank === 0 && curPp / maxPp < 0.65) {
+        preBossTopUp = true;
+      }
     }
 
     // Trigger PP refill if:
@@ -524,7 +530,7 @@ function getCarryPpNeed(
       }
     }
   }
-  return { needed, multiMoveLow: maxLowMovesOnOneMon >= 2, hasEmptyEmergency };
+  return { needed, multiMoveLow: maxLowMovesOnOneMon >= 2, hasEmptyEmergency, preBossTopUp };
 }
 
 function isCombatXItem(text: string): boolean {
@@ -578,6 +584,7 @@ function scoreRewardItem(
   carry?: PlayerPokemon,
   multiMoveLowPp = false,
   party: PlayerPokemon[] = [],
+  preBossTopUp = false,
 ): number {
   const type = opt?.type as any;
   if (!type) {
@@ -845,6 +852,9 @@ function scoreRewardItem(
       score += isElixir ? 350 : 260;
     } else if (lowPpNeeded) {
       score += isElixir ? 140 : 115;
+    } else if (preBossTopUp) {
+      // Gentle pre-Boss top-up when Carry is <65% PP (beats filler items, never beats X-Items/Mega/S-tier or triggers rerolls!)
+      score += isElixir ? 45 : 35;
     } else {
       score += 3;
     }
@@ -1180,6 +1190,7 @@ export function pickSmartShopAction(
       slot0 ?? lead,
       ppNeed.multiMoveLow,
       party,
+      ppNeed.preBossTopUp,
     );
     if (score > bestScore) {
       bestScore = score;
