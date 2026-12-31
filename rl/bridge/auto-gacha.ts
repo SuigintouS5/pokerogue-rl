@@ -1035,30 +1035,15 @@ export function buildStartersFromUnlockedPool(
         }
       }
 
-      // Defensive synergy:
-      // 1) Reward resisting (<=0.5x) or being IMMUNE (0x) to types our Carry or 2+ teammates are weak to!
-      // 2) Moderately penalize stacking 3+ teammates weak to the SAME attacking type (e.g. 3x Ground weak!)
-      //    while capping penalty at -45 so we never sacrifice a 600-BST Passive Co-Carry for weak filler.
+      // Defensive synergy: reward resisting (<=0.5x) or being IMMUNE (0x) to types our Carry or 2+ teammates are weak to!
       let defensiveBonus = 0;
-      let sharedWeakPenalty = 0;
-      const LETHAL_BOSS_ATK_TYPES = new Set<PokemonType>([
-        PokemonType.GROUND,
-        PokemonType.ICE,
-        PokemonType.FAIRY,
-        PokemonType.DRAGON,
-        PokemonType.DARK,
-        PokemonType.ROCK,
-      ]);
       for (let atk = 0; atk < NUM_REGULAR_TYPES; atk++) {
         const atkType = atk as PokemonType;
         const carryWeak = carry ? getSpeciesTypeMultiplier(atkType, carry.types) >= 2 : false;
         let teamWeakCount = 0;
         for (const m of chosen) {
-          const mult = getSpeciesTypeMultiplier(atkType, m.types);
-          if (mult >= 4) {
-            teamWeakCount += 1.5;
-          } else if (mult >= 2) {
-            teamWeakCount += 1;
+          if (getSpeciesTypeMultiplier(atkType, m.types) >= 2) {
+            teamWeakCount++;
           }
         }
         const candMult = getSpeciesTypeMultiplier(atkType, c.types);
@@ -1066,11 +1051,68 @@ export function buildStartersFromUnlockedPool(
           defensiveBonus += 18;
         } else if ((carryWeak || teamWeakCount >= 2) && candMult <= 0.5) {
           defensiveBonus += 10;
-        } else if (candMult >= 2 && (teamWeakCount >= 2 || (candMult >= 4 && teamWeakCount >= 1))) {
-          sharedWeakPenalty += LETHAL_BOSS_ATK_TYPES.has(atkType) ? 24 : 16;
         }
       }
-      score += Math.min(42, defensiveBonus) - Math.min(45, sharedWeakPenalty);
+      score += Math.min(42, defensiveBonus);
+
+      // Weather-Conflict Guard: prevent stacking conflicting auto-weather setters (e.g. Tyranitar Sand Stream + Abomasnow Snow Warning)
+      // or picking Sand Stream / Drizzle / Drought that actively hurts our Primary Carry!
+      const getAutoWeather = (sp: any, sId: SpeciesId): string | null => {
+        const sEnt = (starterData as any)[sId];
+        const abAttr = Number(sEnt?.abilityAttr) || 0;
+        const hasPas = Boolean((sEnt?.passiveAttr ?? 0) & PassiveAttr.UNLOCKED);
+        const abIds: number[] = [];
+        if (sp?.ability1 && (abAttr & AbilityAttr.ABILITY_1 || abAttr === 0)) {
+          abIds.push(sp.ability1);
+        }
+        if (sp?.ability2 && abAttr & AbilityAttr.ABILITY_2) {
+          abIds.push(sp.ability2);
+        }
+        if (sp?.abilityHidden && abAttr & AbilityAttr.ABILITY_HIDDEN) {
+          abIds.push(sp.abilityHidden);
+        }
+        if (hasPas && sp?.passiveAbility) {
+          abIds.push(sp.passiveAbility);
+        }
+        for (const aid of abIds) {
+          const n = String((allAbilities as any)[aid]?.name ?? "").toLowerCase();
+          if (n === "drought" || n === "orichalcum pulse" || n === "desolate land") {
+            return "sun";
+          }
+          if (n === "drizzle" || n === "primordial sea") {
+            return "rain";
+          }
+          if (n === "sand stream") {
+            return "sand";
+          }
+          if (n === "snow warning") {
+            return "snow";
+          }
+        }
+        return null;
+      };
+      const candWeather = getAutoWeather(c.species, c.speciesId);
+      if (candWeather) {
+        const existingWeathers = chosen
+          .map(m => getAutoWeather(m.species, m.speciesId))
+          .filter((w): w is string => w !== null);
+        if (existingWeathers.some(w => w !== candWeather)) {
+          score -= 55; // Never stack two conflicting weather setters (e.g. Sand Stream + Snow Warning)!
+        }
+        if (
+          candWeather === "sand"
+          && carry
+          && !carry.types.includes(PokemonType.ROCK)
+          && !carry.types.includes(PokemonType.GROUND)
+          && !carry.types.includes(PokemonType.STEEL)
+        ) {
+          score -= 35; // Avoid Sand Stream chipping our non-Rock/Ground/Steel Primary Carry every turn!
+        } else if (candWeather === "rain" && carry && carry.types.includes(PokemonType.FIRE)) {
+          score -= 35;
+        } else if (candWeather === "sun" && carry && carry.types.includes(PokemonType.WATER)) {
+          score -= 35;
+        }
+      }
 
       if (score > bestSynergyScore) {
         bestSynergyScore = score;

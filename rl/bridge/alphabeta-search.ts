@@ -457,17 +457,117 @@ function typeEff(atkType: PokemonType, defTypes: PokemonType[]): number {
   return mult;
 }
 
+function isPrimalWeather(w: WeatherType): boolean {
+  return w === WeatherType.HARSH_SUN || w === WeatherType.HEAVY_RAIN || w === WeatherType.STRONG_WINDS;
+}
+
+/**
+ * Cloud Nine / Air Lock (e.g. Rayquaza, Golduck, Altaria) suppresses ALL active weather effects while on field!
+ */
+function getEffectiveWeather(weather: WeatherType, ...activeMons: Array<SimMon | undefined>): WeatherType {
+  if (weather === WeatherType.NONE) {
+    return WeatherType.NONE;
+  }
+  for (const m of activeMons) {
+    if (m && m.hp > 0 && (hasAbility(m, "cloud nine") || hasAbility(m, "air lock"))) {
+      return WeatherType.NONE;
+    }
+  }
+  return weather;
+}
+
+function trySetWeather(state: { weather: WeatherType }, newWeather: WeatherType): void {
+  // Normal weather CANNOT overwrite Primal/Mega weather (Harsh Sun, Heavy Rain, Strong Winds)!
+  if (isPrimalWeather(state.weather) && !isPrimalWeather(newWeather)) {
+    return;
+  }
+  state.weather = newWeather;
+}
+
+/**
+ * Simulate Weather & Terrain overwrite when a Pokemon enters the battlefield.
+ */
+function applyEntryWeatherTerrain(
+  mon: SimMon | undefined,
+  state: { weather: WeatherType; terrain: TerrainType },
+): void {
+  if (!mon || mon.hp <= 0) {
+    return;
+  }
+  if (hasAbility(mon, "desolate land")) {
+    trySetWeather(state, WeatherType.HARSH_SUN);
+  } else if (hasAbility(mon, "primordial sea")) {
+    trySetWeather(state, WeatherType.HEAVY_RAIN);
+  } else if (hasAbility(mon, "delta stream")) {
+    trySetWeather(state, WeatherType.STRONG_WINDS);
+  } else if (hasAbility(mon, "drought") || hasAbility(mon, "orichalcum pulse")) {
+    trySetWeather(state, WeatherType.SUNNY);
+  } else if (hasAbility(mon, "drizzle")) {
+    trySetWeather(state, WeatherType.RAIN);
+  } else if (hasAbility(mon, "sand stream")) {
+    trySetWeather(state, WeatherType.SANDSTORM);
+  } else if (hasAbility(mon, "snow warning")) {
+    trySetWeather(state, WeatherType.SNOW);
+  }
+
+  if (hasAbility(mon, "electric surge") || hasAbility(mon, "hadron engine")) {
+    state.terrain = TerrainType.ELECTRIC;
+  } else if (hasAbility(mon, "grassy surge")) {
+    state.terrain = TerrainType.GRASSY;
+  } else if (hasAbility(mon, "psychic surge")) {
+    state.terrain = TerrainType.PSYCHIC;
+  } else if (hasAbility(mon, "misty surge")) {
+    state.terrain = TerrainType.MISTY;
+  }
+}
+
+/**
+ * Simulate Weather & Terrain overwrite from field-changing moves (Rain Dance, Sunny Day, Ice Spinner, etc.).
+ */
+function applyMoveWeatherTerrain(
+  move: SimMove | undefined,
+  state: { weather: WeatherType; terrain: TerrainType },
+): void {
+  if (!move) {
+    return;
+  }
+  const n = move.lowerName;
+  if (n === "sunny day") {
+    trySetWeather(state, WeatherType.SUNNY);
+  } else if (n === "rain dance") {
+    trySetWeather(state, WeatherType.RAIN);
+  } else if (n === "sandstorm") {
+    trySetWeather(state, WeatherType.SANDSTORM);
+  } else if (n === "snowscape" || n === "hail" || n === "chilly reception") {
+    trySetWeather(state, WeatherType.SNOW);
+  } else if (n === "electric terrain") {
+    state.terrain = TerrainType.ELECTRIC;
+  } else if (n === "grassy terrain") {
+    state.terrain = TerrainType.GRASSY;
+  } else if (n === "psychic terrain") {
+    state.terrain = TerrainType.PSYCHIC;
+  } else if (n === "misty terrain") {
+    state.terrain = TerrainType.MISTY;
+  } else if (n === "ice spinner" || n === "steel roller") {
+    state.terrain = TerrainType.NONE;
+  }
+}
+
 function getEffectiveAccuracy(attacker: SimMon, move: SimMove, defender: SimMon, weather: WeatherType): number {
+  const effWeather = getEffectiveWeather(weather, attacker, defender);
   if (move.accuracy >= 1.0) {
     return 1.0;
   }
   if (attacker.ability === "no guard" || defender.ability === "no guard") {
     return 1.0;
   }
-  if (weather === WeatherType.RAIN && (move.lowerName === "thunder" || move.lowerName === "hurricane")) {
+  if (
+    (effWeather === WeatherType.RAIN || effWeather === WeatherType.HEAVY_RAIN)
+    && (move.lowerName === "thunder" || move.lowerName === "hurricane")
+  ) {
     return 1.0;
   }
-  if (weather === WeatherType.SNOW && move.lowerName === "blizzard") {
+  if (effWeather === WeatherType.SNOW && move.lowerName === "blizzard") {
     return 1.0;
   }
   let acc = move.accuracy;
@@ -509,11 +609,13 @@ function calcDamage(
   if (move.lowerName === "dream eater" && defender.status !== StatusEffect.SLEEP) {
     return 0;
   }
+  const effWeather = getEffectiveWeather(weather, attacker, defender);
   const rawEff = typeEff(move.type, defender.types);
   let eff = abilityTypeMultiplier(move.type, defender, rawEff);
-  // Delta Stream (STRONG_WINDS — Wave 195 Mega Rayquaza!): removes Flying-type weaknesses (Ice/Electric/Rock)!
+  // Delta Stream (STRONG_WINDS — Wave 195 Mega Rayquaza!): removes Flying-type weaknesses (Ice/Electric/Rock),
+  // unless suppressed by Cloud Nine / Air Lock!
   if (
-    weather === WeatherType.STRONG_WINDS
+    effWeather === WeatherType.STRONG_WINDS
     && defender.types.includes(PokemonType.FLYING)
     && getTypeDamageMultiplier(move.type, PokemonType.FLYING) > 1
   ) {
@@ -588,11 +690,11 @@ function calcDamage(
   // Always-Crit moves (Wicked Blow, Flower Trick, Surging Strikes, Storm Throw) ignore positive Def/SpDef boosts!
   const ignorePosDef = isAlwaysCrit && (defender.stages[defStatIdx] ?? 0) > 0;
   let def = effStat(defender, defStatIdx, ignoreDefStages || ignorePosDef);
-  // Audit Fix: Gen 9 Weather defense boosts (Snow +50% Ice Def, Sandstorm +50% Rock SpDef!)
-  if (weather === WeatherType.SNOW && defStatIdx === Stat.DEF && defender.types.includes(PokemonType.ICE)) {
+  // Audit Fix: Gen 9 Weather defense boosts (Snow +50% Ice Def, Sandstorm +50% Rock SpDef, suppressed by Cloud Nine/Air Lock!)
+  if (effWeather === WeatherType.SNOW && defStatIdx === Stat.DEF && defender.types.includes(PokemonType.ICE)) {
     def *= 1.5;
   } else if (
-    weather === WeatherType.SANDSTORM
+    effWeather === WeatherType.SANDSTORM
     && defStatIdx === Stat.SPDEF
     && defender.types.includes(PokemonType.ROCK)
   ) {
@@ -635,8 +737,14 @@ function calcDamage(
   // 2-turn charge moves give the opponent a free turn before firing (unless Sun for Solar Beam/Blade or Rain for Electro Shot)
   const isTwoTurn =
     TWO_TURN_CHARGE_MOVES.has(move.lowerName)
-    && !(weather === WeatherType.SUNNY && (move.lowerName === "solar beam" || move.lowerName === "solar blade"))
-    && !(weather === WeatherType.RAIN && move.lowerName === "electro shot");
+    && !(
+      (effWeather === WeatherType.SUNNY || effWeather === WeatherType.HARSH_SUN)
+      && (move.lowerName === "solar beam" || move.lowerName === "solar blade")
+    )
+    && !(
+      (effWeather === WeatherType.RAIN || effWeather === WeatherType.HEAVY_RAIN)
+      && move.lowerName === "electro shot"
+    );
   if (isTwoTurn) {
     power *= 0.45;
   }
@@ -648,7 +756,7 @@ function calcDamage(
 
   const hasStab = attacker.types.includes(move.type);
   const stab = hasStab ? (hasAbility(attacker, "adaptability") ? 2.0 : 1.5) : 1.0;
-  const wtMult = weatherTerrainMultiplier(move.type, weather, terrain, isGrounded(attacker), isGrounded(defender));
+  const wtMult = weatherTerrainMultiplier(move.type, effWeather, terrain, isGrounded(attacker), isGrounded(defender));
   if (wtMult <= 0) {
     return 0;
   }
@@ -1254,6 +1362,7 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
       next.pActive = newSlot;
       pMon = next.playerParty[next.pActive];
       pMon.turnCount = 1;
+      applyEntryWeatherTerrain(pMon, next);
       // Intimidate drops opponent's Atk on switch-in!
       if (
         hasAbility(pMon, "intimidate")
@@ -1309,6 +1418,7 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
           }
         } else {
           applyMoveEffect(pMon, pMove, eMon, next.weather, next.terrain, next.enemyReflect, next.enemyLightScreen);
+          applyMoveWeatherTerrain(pMove, next);
           // Group 6: Pivot moves (U-turn, Volt Switch, Flip Turn, Parting Shot) switch out after hitting!
           if (PIVOT_MOVES.has(pMove.lowerName) && pMon.hp > 0) {
             const rep = pickBestAutoReplacement(next.playerParty, next.pActive, eMon);
@@ -1320,6 +1430,7 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
               next.pActive = rep;
               pMon = next.playerParty[next.pActive];
               pMon.turnCount = 1;
+              applyEntryWeatherTerrain(pMon, next);
             }
           }
         }
@@ -1330,11 +1441,13 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
       executePlayerMove();
       if (eMove && eMon.hp > 0 && pMon.hp > 0 && eMon.status !== StatusEffect.SLEEP) {
         applyMoveEffect(eMon, eMove, pMon, next.weather, next.terrain, false, false, true);
+        applyMoveWeatherTerrain(eMove, next);
       }
     } else {
       const pHpBeforeEnemy = pMon.hp;
       if (eMove && eMon.hp > 0 && pMon.hp > 0 && eMon.status !== StatusEffect.SLEEP) {
         applyMoveEffect(eMon, eMove, pMon, next.weather, next.terrain, false, false, true);
+        applyMoveWeatherTerrain(eMove, next);
       }
       // Focus Punch (-3 priority) loses focus and deals 0 damage if the user took any direct damage this turn!
       const lostFocus = pMove?.lowerName === "focus punch" && pMon.hp < pHpBeforeEnemy;
@@ -1373,12 +1486,38 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
     }
   }
 
-  // End-of-turn residual damage & healing (Leech Seed, Burn, Poison, Leftovers)
+  // End-of-turn residual damage & healing (Leech Seed, Burn, Poison, Leftovers, Sandstorm, Grassy Terrain)
+  const eotWeather = getEffectiveWeather(next.weather, pMon, eMon);
   if (pMon.hp > 0 && pMon.leftoversStacks > 0) {
     pMon.hp = Math.min(pMon.maxHp, pMon.hp + (pMon.maxHp / 16) * pMon.leftoversStacks);
   }
   if (eMon.hp > 0 && eMon.leftoversStacks > 0) {
     eMon.hp = Math.min(eMon.maxHp, eMon.hp + (eMon.maxHp / 16) * eMon.leftoversStacks);
+  }
+  if (next.terrain === TerrainType.GRASSY) {
+    if (pMon.hp > 0 && isGrounded(pMon)) {
+      pMon.hp = Math.min(pMon.maxHp, pMon.hp + pMon.maxHp / 16);
+    }
+    if (eMon.hp > 0 && isGrounded(eMon)) {
+      eMon.hp = Math.min(eMon.maxHp, eMon.hp + eMon.maxHp / 16);
+    }
+  }
+  if (eotWeather === WeatherType.SANDSTORM) {
+    const isSandImmune = (m: SimMon) =>
+      m.types.includes(PokemonType.ROCK)
+      || m.types.includes(PokemonType.GROUND)
+      || m.types.includes(PokemonType.STEEL)
+      || hasAbility(m, "magic guard")
+      || hasAbility(m, "overcoat")
+      || hasAbility(m, "sand veil")
+      || hasAbility(m, "sand rush")
+      || hasAbility(m, "sand force");
+    if (pMon.hp > 0 && !isSandImmune(pMon)) {
+      pMon.hp = Math.max(0, pMon.hp - pMon.maxHp / 16);
+    }
+    if (eMon.hp > 0 && !isSandImmune(eMon)) {
+      eMon.hp = Math.max(0, eMon.hp - eMon.maxHp / 16);
+    }
   }
   if (pMon.hp > 0 && eMon.hp > 0) {
     if (eMon.seeded) {
@@ -1402,11 +1541,12 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
     }
   }
 
-  // Free switch-in on faint (captures tactical sacrifice / free switch!)
+  // Free switch-in on faint (captures tactical sacrifice / free switch + entry weather/terrain overwrite!)
   if (eMon.hp <= 0) {
     const nextE = next.enemyParty.findIndex(m => m.hp > 0);
     if (nextE >= 0) {
       next.eActive = nextE;
+      applyEntryWeatherTerrain(next.enemyParty[nextE], next);
     }
   }
   if (pMon.hp <= 0) {
@@ -1414,6 +1554,7 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
     const nextP = pickBestAutoReplacement(next.playerParty, next.pActive, curE);
     if (nextP >= 0) {
       next.pActive = nextP;
+      applyEntryWeatherTerrain(next.playerParty[nextP], next);
     }
   }
 
