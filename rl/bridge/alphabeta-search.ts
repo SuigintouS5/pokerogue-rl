@@ -1831,11 +1831,9 @@ export function runAlphaBetaSearch(
 
     let bestVal = Number.NEGATIVE_INFINITY;
     for (const pa of pActions) {
-      const paIsSwitch = pa.action >= ACTION_RANGES.SWITCH_START && pa.action < ACTION_RANGES.BALL_T0_START;
-      // Audit Fix: Consistent Bait/Pivot at ALL depths — enemy picks best move vs OLD active mon on switch!
-      const branchEMoves = paIsSwitch && eMoves.length > 0 ? [eMoves[0]] : eMoves.length > 0 ? eMoves : [-1];
+      // Min node: enemy picks worst-case counter move (prevents infinite 0-damage Bait/Pivot switch loops!)
       let worstForPlayer = Number.POSITIVE_INFINITY;
-      for (const emIdx of branchEMoves) {
+      for (const emIdx of eMoves.length > 0 ? eMoves : [-1]) {
         const nextState = simulateTurn(state, pa.action, emIdx);
         const val = searchMax(nextState, depth - 1, alpha, Math.min(beta, worstForPlayer));
         if (val < worstForPlayer) {
@@ -1892,14 +1890,9 @@ export function runAlphaBetaSearch(
       const pMove = isMove ? rootPMon.moves[cand.action] : undefined;
       const effAcc = pMove ? getEffectiveAccuracy(rootPMon, pMove, rootEMon, rootState.weather) : 1.0;
 
-      const isSwitch = cand.action >= ACTION_RANGES.SWITCH_START && cand.action < ACTION_RANGES.BALL_T0_START;
-      // Upgrade #1: Realistic Bait/Pivot — when player switches, PokéRogue's enemy AI picks its best move against
-      // the OLD active mon (eMoves[0]), NOT mind-reading the incoming switch-in!
-      const enemyBranchMoves = isSwitch && eMoves.length > 0 ? [eMoves[0]] : eMoves.length > 0 ? eMoves : [-1];
-
-      // Branch 1: HIT (or Switch)
+      // Branch 1: HIT (or Switch) — always check worst-case enemy moves to prevent fake 0-damage switch loops!
       let worstHit = Number.POSITIVE_INFINITY;
-      for (const emIdx of enemyBranchMoves) {
+      for (const emIdx of eMoves.length > 0 ? eMoves : [-1]) {
         const nextState = simulateTurn(rootState, cand.action, emIdx, false);
         const val = searchMax(nextState, depth - 1, effAcc < 0.999 ? Number.NEGATIVE_INFINITY : alpha, worstHit);
         if (val < worstHit) {
