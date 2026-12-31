@@ -913,12 +913,21 @@ function calcDamage(
   const rollFactor = isEnemyAttack ? 1.0 : 0.9;
   let dmg = base * stab * eff * wtMult * itemMult * specialMult * rollFactor * accMult;
 
-  // Boss HP Shield Bar capping (Wave 10, 195, 200 Eternatus); Multi Lens breaks through extra bars!
-  if (defender.bossSegments > 1 && defender.bossSegmentIndex >= 1 && attacker.multiLensStacks === 0) {
+  // Hybrid Boss HP Shield Bar capping:
+  // - Below 2x leftover (< 3x total): keep proven conservative 1.15x cap (zero over-optimism!)
+  // - At >= 2x leftover (>= 3x total): unlock real PokéRogue floor(log2) multi-bar breaks (2-3 bars in 1 hit!)
+  if (defender.bossSegments > 1 && defender.bossSegmentIndex >= 1 && attacker.multiLensStacks === 0 && dmg > 0) {
     const segmentSize = defender.maxHp / defender.bossSegments;
     const shieldFloor = segmentSize * defender.bossSegmentIndex;
-    const maxAllowedThroughBar = Math.max(segmentSize * 0.25, defender.hp - shieldFloor + segmentSize * 0.15);
-    dmg = Math.min(dmg, maxAllowedThroughBar);
+    const remSegHp = Math.max(0, defender.hp - shieldFloor);
+    const leftover = dmg - remSegHp;
+    if (leftover >= segmentSize * 2) {
+      const extraBars = Math.min(defender.bossSegmentIndex, Math.floor(Math.log2(leftover / segmentSize)));
+      dmg = remSegHp + segmentSize * Math.min(defender.bossSegmentIndex, extraBars + 0.15);
+    } else {
+      const maxAllowedThroughBar = Math.max(segmentSize * 0.25, remSegHp + segmentSize * 0.15);
+      dmg = Math.min(dmg, maxAllowedThroughBar);
+    }
   }
 
   // Sturdy (ability OR passive) prevents OHKO from full HP (unless multi-hit, Multi Lens, or Mold Breaker)
