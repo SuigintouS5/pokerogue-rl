@@ -52,6 +52,7 @@ interface SimMon {
   stats: [number, number, number, number, number, number]; // HP, ATK, DEF, SPATK, SPDEF, SPD
   stages: [number, number, number, number, number, number]; // dummy0, ATK, DEF, SPATK, SPDEF, SPD
   status: StatusEffect;
+  sleepTurns: number;
   seeded: boolean;
   leftoversStacks: number;
   shellBellStacks: number;
@@ -442,7 +443,7 @@ function stageMult(stage: number): number {
   return s >= 0 ? (2 + s) / 2 : 2 / (2 - s);
 }
 
-function effStat(mon: SimMon, stat: Stat, ignoreStages = false): number {
+function effStat(mon: SimMon, stat: Stat, ignoreStages = false, weather: WeatherType = WeatherType.NONE): number {
   let base = mon.stats[stat];
   // Aegislash Stance Change: Shield Forme (high Def/SpDef, low Atk/SpAtk) vs Blade Forme (swapped!)
   if (hasAbility(mon, "stance change")) {
@@ -461,8 +462,18 @@ function effStat(mon: SimMon, stat: Stat, ignoreStages = false): number {
     }
   }
   let v = base * (ignoreStages ? 1.0 : stageMult(mon.stages[stat] ?? 0));
-  if (stat === Stat.SPD && mon.status === StatusEffect.PARALYSIS) {
-    v *= 0.5;
+  if (stat === Stat.SPD) {
+    if (mon.status === StatusEffect.PARALYSIS) {
+      v *= 0.5;
+    }
+    if (
+      ((weather === WeatherType.RAIN || weather === WeatherType.HEAVY_RAIN) && hasAbility(mon, "swift swim"))
+      || ((weather === WeatherType.SUNNY || weather === WeatherType.HARSH_SUN) && hasAbility(mon, "chlorophyll"))
+      || (weather === WeatherType.SANDSTORM && hasAbility(mon, "sand rush"))
+      || (weather === WeatherType.SNOW && hasAbility(mon, "slush rush"))
+    ) {
+      v *= 2.0;
+    }
   }
   if (stat === Stat.ATK && mon.status === StatusEffect.BURN && !hasAbility(mon, "guts")) {
     v *= 0.5;
@@ -720,6 +731,16 @@ function calcDamage(
     if (isPhys && (hasAbility(attacker, "huge power") || hasAbility(attacker, "pure power"))) {
       atk *= 2.0;
     }
+    // Paradox signature offensive boosts: Orichalcum Pulse (+33% Atk in Sun), Hadron Engine (+33% SpAtk in Electric Terrain)
+    if (
+      isPhys
+      && hasAbility(attacker, "orichalcum pulse")
+      && (effWeather === WeatherType.SUNNY || effWeather === WeatherType.HARSH_SUN)
+    ) {
+      atk *= 1.3333;
+    } else if (!isPhys && hasAbility(attacker, "hadron engine") && terrain === TerrainType.ELECTRIC) {
+      atk *= 1.3333;
+    }
   }
   const defenderBlocksCrit =
     !ignoreDefAb && (hasAbility(defender, "battle armor") || hasAbility(defender, "shell armor"));
@@ -922,7 +943,31 @@ function cloneState(s: SimState): SimState {
   };
 }
 
-function snapshotMon(scene: BattleScene, mon: Pokemon, partyIndex: number, checkUsable: boolean): SimMon {
+function groupHeldModifiersByPokemonId(scene: BattleScene): Map<number, PokemonHeldItemModifier[]> {
+  const map = new Map<number, PokemonHeldItemModifier[]>();
+  if (!Array.isArray(scene.modifiers)) {
+    return map;
+  }
+  for (const mod of scene.modifiers) {
+    if (mod instanceof PokemonHeldItemModifier && mod.pokemonId !== undefined) {
+      let arr = map.get(mod.pokemonId);
+      if (!arr) {
+        arr = [];
+        map.set(mod.pokemonId, arr);
+      }
+      arr.push(mod);
+    }
+  }
+  return map;
+}
+
+function snapshotMon(
+  scene: BattleScene,
+  mon: Pokemon,
+  partyIndex: number,
+  checkUsable: boolean,
+  modsByMon?: Map<number, PokemonHeldItemModifier[]>,
+): SimMon {
   const maxHp = Math.max(1, mon.getMaxHp?.() ?? mon.stats?.[Stat.HP] ?? 1);
   const stagesRaw = (mon as any)?.summonData?.statStages as number[] | undefined;
   const moves: SimMove[] = [];
@@ -981,42 +1026,46 @@ function snapshotMon(scene: BattleScene, mon: Pokemon, partyIndex: number, check
   const typeBoosts: Record<number, number> = {};
 
   const monId = (mon as any).id;
-  if (monId !== undefined && Array.isArray(scene.modifiers)) {
-    for (const mod of scene.modifiers) {
-      if (!(mod instanceof PokemonHeldItemModifier) || mod.pokemonId !== monId) {
-        continue;
+  const monMods =
+    monId === undefined
+      ? []
+      : (modsByMon?.get(monId)
+        ?? (Array.isArray(scene.modifiers)
+          ? scene.modifiers.filter(
+              (m): m is PokemonHeldItemModifier => m instanceof PokemonHeldItemModifier && m.pokemonId === monId,
+            )
+          : []));
+  for (const mod of monMods) {
+    hasItem = true;
+    const stacks = Math.max(1, mod.getStackCount?.() ?? (mod as any).stackCount ?? 1);
+    const idLower = String((mod.type as any)?.id ?? "").toLowerCase();
+    if (mod instanceof BerryModifier) {
+      if (mod.berryType === BerryType.SITRUS) {
+        sitrusBerries += stacks;
+      } else if (mod.berryType === BerryType.LUM) {
+        lumBerries += stacks;
       }
-      hasItem = true;
-      const stacks = Math.max(1, mod.getStackCount?.() ?? (mod as any).stackCount ?? 1);
-      const idLower = String((mod.type as any)?.id ?? "").toLowerCase();
-      if (mod instanceof BerryModifier) {
-        if (mod.berryType === BerryType.SITRUS) {
-          sitrusBerries += stacks;
-        } else if (mod.berryType === BerryType.LUM) {
-          lumBerries += stacks;
-        }
-      } else if (mod instanceof TurnHealModifier || idLower.includes("leftovers")) {
-        leftoversStacks += stacks;
-      } else if (mod instanceof HitHealModifier || idLower.includes("shell_bell")) {
-        shellBellStacks += stacks;
-      } else if (mod instanceof AttackTypeBoosterModifier) {
-        const mt = (mod as any).moveType as number | undefined;
-        if (mt !== undefined) {
-          typeBoosts[mt] = (typeBoosts[mt] ?? 0) + stacks;
-        }
-      } else if (idLower.includes("multi_lens")) {
-        multiLensStacks += stacks;
-      } else if (idLower.includes("wide_lens")) {
-        wideLensStacks += stacks;
-      } else if (idLower.includes("air_balloon") || idLower.includes("air balloon")) {
-        hasAirBalloon = true;
-      } else if (idLower.includes("reviver_seed")) {
-        reviverSeed = true;
-      } else if (idLower.includes("soul_dew")) {
-        soulDewStacks += stacks;
-      } else if (idLower.includes("scope_lens") || idLower.includes("razor_claw")) {
-        scopeLensStacks += stacks;
+    } else if (mod instanceof TurnHealModifier || idLower.includes("leftovers")) {
+      leftoversStacks += stacks;
+    } else if (mod instanceof HitHealModifier || idLower.includes("shell_bell")) {
+      shellBellStacks += stacks;
+    } else if (mod instanceof AttackTypeBoosterModifier) {
+      const mt = (mod as any).moveType as number | undefined;
+      if (mt !== undefined) {
+        typeBoosts[mt] = (typeBoosts[mt] ?? 0) + stacks;
       }
+    } else if (idLower.includes("multi_lens")) {
+      multiLensStacks += stacks;
+    } else if (idLower.includes("wide_lens")) {
+      wideLensStacks += stacks;
+    } else if (idLower.includes("air_balloon") || idLower.includes("air balloon")) {
+      hasAirBalloon = true;
+    } else if (idLower.includes("reviver_seed")) {
+      reviverSeed = true;
+    } else if (idLower.includes("soul_dew")) {
+      soulDewStacks += stacks;
+    } else if (idLower.includes("scope_lens") || idLower.includes("razor_claw")) {
+      scopeLensStacks += stacks;
     }
   }
 
@@ -1065,6 +1114,7 @@ function snapshotMon(scene: BattleScene, mon: Pokemon, partyIndex: number, check
       (mon as any).getStatStage?.(Stat.SPD) ?? stagesRaw?.[Stat.SPD - 1] ?? 0,
     ],
     status: mon.status?.effect ?? StatusEffect.NONE,
+    sleepTurns: mon.status?.effect === StatusEffect.SLEEP ? 2 : 0,
     seeded: Boolean((mon as any).getTag?.(BattlerTagType.SEEDED)),
     leftoversStacks,
     shellBellStacks,
@@ -1114,8 +1164,9 @@ function buildInitialState(scene: BattleScene): SimState | null {
     return null;
   }
 
-  const playerParty = playerPartyRaw.slice(0, 6).map((m, idx) => snapshotMon(scene, m, idx, m === pField0));
-  const enemyParty = enemyPartyRaw.slice(0, 6).map((m, idx) => snapshotMon(scene, m, idx, false));
+  const modsByMon = groupHeldModifiersByPokemonId(scene);
+  const playerParty = playerPartyRaw.slice(0, 6).map((m, idx) => snapshotMon(scene, m, idx, m === pField0, modsByMon));
+  const enemyParty = enemyPartyRaw.slice(0, 6).map((m, idx) => snapshotMon(scene, m, idx, false, modsByMon));
 
   const pActive = Math.max(0, playerPartyRaw.indexOf(pField0));
   const eActive = Math.max(0, enemyPartyRaw.indexOf(eField0));
@@ -1292,6 +1343,7 @@ function applyMoveEffect(
   } else if (n === "rest") {
     attacker.hp = attacker.maxHp;
     attacker.status = StatusEffect.SLEEP;
+    attacker.sleepTurns = 2;
   } else if (HEAL_MOVES.has(n)) {
     attacker.hp = Math.min(attacker.maxHp, attacker.hp + attacker.maxHp * 0.5);
   } else if (n === "swords dance") {
@@ -1483,8 +1535,9 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
     }
     const pPrio = pMove ? getEffectivePriority(pMon, pMove) : 0;
     const ePrio = eMove ? getEffectivePriority(eMon, eMove) : 0;
-    const pSpd = effStat(pMon, Stat.SPD);
-    const eSpd = effStat(eMon, Stat.SPD);
+    const turnWeather = getEffectiveWeather(next.weather, pMon, eMon);
+    const pSpd = effStat(pMon, Stat.SPD, false, turnWeather);
+    const eSpd = effStat(eMon, Stat.SPD, false, turnWeather);
     const pFirst = pPrio === ePrio ? (next.trickRoom ? pSpd <= eSpd : pSpd >= eSpd) : pPrio > ePrio;
 
     const executePlayerMove = () => {
@@ -1579,12 +1632,24 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
     }
   }
 
-  // Clear 1-turn semi-invulnerable state, increment field turnCount, and trigger Speed Boost!
+  // Clear 1-turn semi-invulnerable state, increment field turnCount, tick Sleep wake-up, and trigger Speed Boost!
   if (pMon.hp > 0 && eMon.hp > 0) {
     eMon.semiInvulnerable = false;
     pMon.semiInvulnerable = false;
     pMon.turnCount++;
     eMon.turnCount++;
+    if (pMon.status === StatusEffect.SLEEP) {
+      pMon.sleepTurns = Math.max(0, pMon.sleepTurns - 1);
+      if (pMon.sleepTurns === 0) {
+        pMon.status = StatusEffect.NONE;
+      }
+    }
+    if (eMon.status === StatusEffect.SLEEP) {
+      eMon.sleepTurns = Math.max(0, eMon.sleepTurns - 1);
+      if (eMon.sleepTurns === 0) {
+        eMon.status = StatusEffect.NONE;
+      }
+    }
     if (hasAbility(pMon, "speed boost")) {
       pMon.stages[Stat.SPD] = clampStage(pMon.stages[Stat.SPD] + 1);
     }
@@ -2016,7 +2081,7 @@ function makeStateKey(s: SimState): string {
   const e = s.enemyParty[s.eActive];
   const pHps = s.playerParty.map(m => Math.round((m.hp / m.maxHp) * 20)).join(",");
   const eHps = s.enemyParty.map(m => Math.round((m.hp / m.maxHp) * 20)).join(",");
-  return `${s.pActive}|${s.eActive}|${pHps}|${eHps}|${p.stages[1]},${p.stages[3]},${p.stages[5]},${p.status},${p.sitrusBerries},${p.reviverSeed ? 1 : 0}|${e.stages[1]},${e.stages[3]},${e.stages[5]},${e.status},${e.seeded ? 1 : 0},${e.sitrusBerries},${e.reviverSeed ? 1 : 0},${e.bossSegmentIndex}|${s.turns}`;
+  return `${s.pActive}|${s.eActive}|${pHps}|${eHps}|${p.stages[1]},${p.stages[2]},${p.stages[3]},${p.stages[4]},${p.stages[5]},${p.status},${p.critBoost},${p.sitrusBerries},${p.reviverSeed ? 1 : 0}|${e.stages[1]},${e.stages[2]},${e.stages[3]},${e.stages[4]},${e.stages[5]},${e.status},${e.seeded ? 1 : 0},${e.sitrusBerries},${e.reviverSeed ? 1 : 0},${e.bossSegmentIndex}|${s.weather},${s.terrain}|${s.turns}`;
 }
 
 /**
@@ -2452,6 +2517,7 @@ interface DoubleSimState {
   eSlots: [number, number]; // indices into enemyParty (-1 if empty)
   weather: WeatherType;
   terrain: TerrainType;
+  trickRoom: boolean;
   turns: number;
   ppSpent: number;
 }
@@ -2481,6 +2547,7 @@ function cloneDoubleState(s: DoubleSimState): DoubleSimState {
     eSlots: [s.eSlots[0], s.eSlots[1]],
     weather: s.weather,
     terrain: s.terrain,
+    trickRoom: s.trickRoom,
     turns: s.turns,
     ppSpent: s.ppSpent,
   };
@@ -2683,20 +2750,21 @@ function applyDoubleMove(
   ally: SimMon | null,
   weather: WeatherType,
   terrain: TerrainType,
+  isEnemyAttack = false,
 ): void {
   if (attacker.hp <= 0 || attacker.status === StatusEffect.SLEEP) {
     return;
   }
   if (move.category === MoveCategory.STATUS) {
     if (primaryTarget && primaryTarget.hp > 0) {
-      applyMoveEffect(attacker, move, primaryTarget, weather, terrain);
+      applyMoveEffect(attacker, move, primaryTarget, weather, terrain, false, false, isEnemyAttack);
     } else if (
       HEAL_MOVES.has(move.lowerName)
       || PHYSICAL_SETUP_MOVES.has(move.lowerName)
       || SPECIAL_SETUP_MOVES.has(move.lowerName)
       || move.lowerName === "shell smash"
     ) {
-      applyMoveEffect(attacker, move, attacker, weather, terrain);
+      applyMoveEffect(attacker, move, attacker, weather, terrain, false, false, isEnemyAttack);
     }
     return;
   }
@@ -2712,7 +2780,8 @@ function applyDoubleMove(
       move.pp--;
     }
     for (const opp of aliveOpps) {
-      const dmg = calcDamage(attacker, move, opp, weather, terrain, true) * spreadMult;
+      const dmg =
+        calcDamage(attacker, move, opp, weather, terrain, !isEnemyAttack, false, false, isEnemyAttack) * spreadMult;
       if (dmg > 0) {
         opp.hp = Math.max(0, opp.hp - dmg);
         if (opp.bossSegments > 1 && opp.hp > 0) {
@@ -2752,7 +2821,7 @@ function applyDoubleMove(
 
   const target = primaryTarget && primaryTarget.hp > 0 ? primaryTarget : (allOpponents.find(m => m.hp > 0) ?? null);
   if (target) {
-    applyMoveEffect(attacker, move, target, weather, terrain);
+    applyMoveEffect(attacker, move, target, weather, terrain, false, false, isEnemyAttack);
   }
 }
 
@@ -2822,6 +2891,19 @@ function simulateDoubleTurn(
           oldMon.stages = [0, 0, 0, 0, 0, 0];
         }
         next.pSlots[s] = targetPartyIdx;
+        const entered = next.playerParty[targetPartyIdx];
+        entered.turnCount = 1;
+        applyEntryWeatherTerrain(entered, next);
+        if (hasAbility(entered, "intimidate")) {
+          for (const eSlotIdx of next.eSlots) {
+            if (eSlotIdx >= 0) {
+              const em = next.enemyParty[eSlotIdx];
+              if (em.hp > 0 && !hasAbility(em, "clear body") && !hasAbility(em, "inner focus")) {
+                em.stages[Stat.ATK] = clampStage(em.stages[Stat.ATK] - 1);
+              }
+            }
+          }
+        }
       }
     }
   }
@@ -2836,6 +2918,14 @@ function simulateDoubleTurn(
     spd: number;
   };
   const queue: TurnActor[] = [];
+
+  const activeFieldMons: Array<SimMon | undefined> = [
+    next.pSlots[0] >= 0 ? next.playerParty[next.pSlots[0]] : undefined,
+    next.pSlots[1] >= 0 ? next.playerParty[next.pSlots[1]] : undefined,
+    next.eSlots[0] >= 0 ? next.enemyParty[next.eSlots[0]] : undefined,
+    next.eSlots[1] >= 0 ? next.enemyParty[next.eSlots[1]] : undefined,
+  ];
+  const turnWeather = getEffectiveWeather(next.weather, ...activeFieldMons);
 
   for (let s = 0 as 0 | 1; s < 2; s = (s + 1) as 0 | 1) {
     const act = pActs[s];
@@ -2859,8 +2949,8 @@ function simulateDoubleTurn(
       slot: s,
       move: mv,
       targetSlot: isT1 ? 1 : 0,
-      prio: mv.priority ?? 0,
-      spd: effStat(mon, Stat.SPD),
+      prio: getEffectivePriority(mon, mv),
+      spd: effStat(mon, Stat.SPD, false, turnWeather),
     });
   }
 
@@ -2884,12 +2974,12 @@ function simulateDoubleTurn(
       slot: s,
       move: mv,
       targetSlot: ch.targetSlot,
-      prio: mv.priority ?? 0,
-      spd: effStat(mon, Stat.SPD),
+      prio: getEffectivePriority(mon, mv),
+      spd: effStat(mon, Stat.SPD, false, turnWeather),
     });
   }
 
-  queue.sort((a, b) => (b.prio === a.prio ? b.spd - a.spd : b.prio - a.prio));
+  queue.sort((a, b) => (b.prio === a.prio ? (next.trickRoom ? a.spd - b.spd : b.spd - a.spd) : b.prio - a.prio));
 
   for (const actor of queue) {
     if (actor.isPlayer) {
@@ -2905,7 +2995,8 @@ function simulateDoubleTurn(
       const ally = allyIdx >= 0 ? next.playerParty[allyIdx] : null;
       const eOpps = next.eSlots.map(i => (i >= 0 ? next.enemyParty[i] : null)).filter((m): m is SimMon => Boolean(m));
       const primary = next.eSlots[actor.targetSlot] >= 0 ? next.enemyParty[next.eSlots[actor.targetSlot]] : null;
-      applyDoubleMove(pMon, actor.move, primary, eOpps, ally, next.weather, next.terrain);
+      applyDoubleMove(pMon, actor.move, primary, eOpps, ally, next.weather, next.terrain, false);
+      applyMoveWeatherTerrain(actor.move, next);
 
       // Recharge move penalty if any enemy survives!
       if (RECHARGE_MOVES.has(actor.move.lowerName) && pMon.hp > 0 && next.enemyParty.some(m => m.hp > 0)) {
@@ -2924,7 +3015,8 @@ function simulateDoubleTurn(
       const ally = allyIdx >= 0 ? next.enemyParty[allyIdx] : null;
       const pOpps = next.pSlots.map(i => (i >= 0 ? next.playerParty[i] : null)).filter((m): m is SimMon => Boolean(m));
       const primary = next.pSlots[actor.targetSlot] >= 0 ? next.playerParty[next.pSlots[actor.targetSlot]] : null;
-      applyDoubleMove(eMon, actor.move, primary, pOpps, ally, next.weather, next.terrain);
+      applyDoubleMove(eMon, actor.move, primary, pOpps, ally, next.weather, next.terrain, true);
+      applyMoveWeatherTerrain(actor.move, next);
     }
   }
 
@@ -2956,13 +3048,19 @@ function simulateDoubleTurn(
     }
   }
 
-  // 4. Auto-replace fainted active mons from bench
+  // 4. Auto-replace fainted active mons from bench (with entry Weather/Terrain overwrite!)
   for (let s = 0; s < 2; s++) {
     if (next.pSlots[s] >= 0 && next.playerParty[next.pSlots[s]].hp <= 0) {
       next.pSlots[s] = pickBestDoubleAutoReplacement(next, true);
+      if (next.pSlots[s] >= 0) {
+        applyEntryWeatherTerrain(next.playerParty[next.pSlots[s]], next);
+      }
     }
     if (next.eSlots[s] >= 0 && next.enemyParty[next.eSlots[s]].hp <= 0) {
       next.eSlots[s] = pickBestDoubleAutoReplacement(next, false);
+      if (next.eSlots[s] >= 0) {
+        applyEntryWeatherTerrain(next.enemyParty[next.eSlots[s]], next);
+      }
     }
   }
 
@@ -3063,7 +3161,7 @@ function getDoubleEnemyResponses(
           continue;
         }
         const pMon = state.playerParty[pIdx];
-        const dmg = calcDamage(eMon, mv, pMon, state.weather, state.terrain, false);
+        const dmg = calcDamage(eMon, mv, pMon, state.weather, state.terrain, false, false, false, true);
         opts.push({ moveIdx: mi, targetSlot: ts, score: dmg / Math.max(1, pMon.hp) });
       }
     }
@@ -3165,16 +3263,19 @@ export function runDoubleAlphaBetaSearch(
 
   const weather: WeatherType = (scene.arena as any)?.weather?.weatherType ?? WeatherType.NONE;
   const terrain: TerrainType = (scene.arena as any)?.terrain?.terrainType ?? TerrainType.NONE;
+  const arenaFlags = readArenaFlags(scene);
+  const modsByMon = groupHeldModifiersByPokemonId(scene);
 
   const rootState: DoubleSimState = {
     playerParty: pPartyRaw
       .slice(0, 6)
-      .map((m, idx) => snapshotMon(scene, m, idx, idx === pSlots[0] || idx === pSlots[1])),
-    enemyParty: ePartyRaw.slice(0, 6).map((m, idx) => snapshotMon(scene, m, idx, false)),
+      .map((m, idx) => snapshotMon(scene, m, idx, idx === pSlots[0] || idx === pSlots[1], modsByMon)),
+    enemyParty: ePartyRaw.slice(0, 6).map((m, idx) => snapshotMon(scene, m, idx, false, modsByMon)),
     pSlots,
     eSlots,
     weather,
     terrain,
+    trickRoom: arenaFlags.trickRoom,
     turns: 0,
     ppSpent: 0,
   };
