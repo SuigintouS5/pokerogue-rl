@@ -2138,7 +2138,12 @@ function getOrderedPlayerActions(
       const benchHasUsableMove = bench.moves.some(
         mv =>
           mv.pp > 0
-          && (USEFUL_STATUS_MOVES.has(mv.lowerName)
+          && (mv.lowerName === "leech seed"
+            || mv.lowerName === "salt cure"
+            || mv.lowerName === "powder"
+            || mv.lowerName === "spore"
+            || mv.lowerName === "sleep powder"
+            || (mv.lowerName === "curse" && bench.types.includes(PokemonType.GHOST))
             || (mv.category !== MoveCategory.STATUS
               && mv.power > 0
               && calcDamage(bench, mv, eMon, state.weather, state.terrain) > 0)),
