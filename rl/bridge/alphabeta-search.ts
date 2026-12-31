@@ -1591,7 +1591,18 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
 
     if (pFirst) {
       executePlayerMove();
-      if (eMove && eMon.hp > 0 && pMon.hp > 0 && eMon.status !== StatusEffect.SLEEP) {
+      const powderTriggered =
+        pMove?.lowerName === "powder"
+        && !forcePlayerMiss
+        && pMon.hp > 0
+        && eMon.hp > 0
+        && eMove?.type === PokemonType.FIRE
+        && getEffectiveWeather(next.weather, pMon, eMon) !== WeatherType.HEAVY_RAIN;
+      if (powderTriggered) {
+        if (!hasAbility(eMon, "magic guard")) {
+          eMon.hp = Math.max(0, eMon.hp - Math.floor(eMon.maxHp / 4));
+        }
+      } else if (eMove && eMon.hp > 0 && pMon.hp > 0 && eMon.status !== StatusEffect.SLEEP) {
         applyMoveEffect(eMon, eMove, pMon, next.weather, next.terrain, false, false, true);
         applyMoveWeatherTerrain(eMove, next);
       }
@@ -1794,6 +1805,7 @@ const USEFUL_STATUS_MOVES = new Set([
   "belly drum",
   "leech seed",
   "salt cure",
+  "powder",
   "curse",
   "toxic",
   "will-o-wisp",
@@ -2629,6 +2641,17 @@ function getDoubleSlotActions(
         }
         const isPhysSetup = PHYSICAL_SETUP_MOVES.has(mv.lowerName);
         const isSpecSetup = SPECIAL_SETUP_MOVES.has(mv.lowerName);
+        if (mv.lowerName === "powder") {
+          const enemyHasFire = target.moves.some(em => em.pp > 0 && em.type === PokemonType.FIRE);
+          if (enemyHasFire) {
+            actions.push({
+              action: base + mv.index,
+              label: `${mv.name}${tag} [Anti-Fire]`,
+              hint: target.bossSegments > 1 ? 145 : 65,
+            });
+          }
+          continue;
+        }
         if (isPhysSetup || isSpecSetup || mv.lowerName === "shell smash") {
           const hasAttackWithPp = pMon.moves.some(
             m => m.usable && m.pp > 0 && m.category !== MoveCategory.STATUS && m.power > 0,
@@ -2981,6 +3004,7 @@ function simulateDoubleTurn(
 
   queue.sort((a, b) => (b.prio === a.prio ? (next.trickRoom ? a.spd - b.spd : b.spd - a.spd) : b.prio - a.prio));
 
+  const powderedEnemies = new Set<SimMon>();
   for (const actor of queue) {
     if (actor.isPlayer) {
       const pIdx = next.pSlots[actor.slot];
@@ -2995,6 +3019,13 @@ function simulateDoubleTurn(
       const ally = allyIdx >= 0 ? next.playerParty[allyIdx] : null;
       const eOpps = next.eSlots.map(i => (i >= 0 ? next.enemyParty[i] : null)).filter((m): m is SimMon => Boolean(m));
       const primary = next.eSlots[actor.targetSlot] >= 0 ? next.enemyParty[next.eSlots[actor.targetSlot]] : null;
+      if (actor.move.lowerName === "powder" && primary && primary.hp > 0) {
+        if (actor.move.pp > 0) {
+          actor.move.pp--;
+        }
+        powderedEnemies.add(primary);
+        continue;
+      }
       applyDoubleMove(pMon, actor.move, primary, eOpps, ally, next.weather, next.terrain, false);
       applyMoveWeatherTerrain(actor.move, next);
 
@@ -3009,6 +3040,15 @@ function simulateDoubleTurn(
       }
       const eMon = next.enemyParty[eIdx];
       if (!eMon || eMon.hp <= 0) {
+        continue;
+      }
+      if (powderedEnemies.has(eMon) && actor.move.type === PokemonType.FIRE && turnWeather !== WeatherType.HEAVY_RAIN) {
+        if (actor.move.pp > 0) {
+          actor.move.pp--;
+        }
+        if (!hasAbility(eMon, "magic guard")) {
+          eMon.hp = Math.max(0, eMon.hp - Math.floor(eMon.maxHp / 4));
+        }
         continue;
       }
       const allyIdx = next.eSlots[actor.slot === 0 ? 1 : 0];
