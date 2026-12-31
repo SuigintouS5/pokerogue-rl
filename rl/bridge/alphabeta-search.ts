@@ -602,11 +602,18 @@ function calcDamage(
   if (basePower <= 0) {
     return 0;
   }
-  // Group 1: Conditional-fail moves (Fake Out / First Impression on turn 2+, Dream Eater on awake target)
+  // Group 1: Conditional-fail moves (Fake Out / First Impression on turn 2+, Dream Eater on awake target,
+  // Poltergeist on itemless target, Last Resort before all other moves used)
   if (FIRST_TURN_ONLY_MOVES.has(move.lowerName) && attacker.turnCount > 1) {
     return 0;
   }
   if (move.lowerName === "dream eater" && defender.status !== StatusEffect.SLEEP) {
+    return 0;
+  }
+  if (move.lowerName === "poltergeist" && !defender.hasItem) {
+    return 0;
+  }
+  if (move.lowerName === "last resort") {
     return 0;
   }
   const effWeather = getEffectiveWeather(weather, attacker, defender);
