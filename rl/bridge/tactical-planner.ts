@@ -1256,7 +1256,17 @@ export function planOptimalAction(
         if (!bench || bench.isFainted() || bench.isOnField?.()) {
           continue;
         }
-        const matchup = evaluateMonMatchup(bench, aliveEnemies, false);
+        const benchHasAttackPp = (bench.getMoveset?.() ?? []).some(pm => {
+          const mv = pm?.getMove?.();
+          const maxPp = Math.max(1, pm?.getMovePp?.() ?? mv?.pp ?? 1);
+          const curPp = Math.max(0, maxPp - (pm?.ppUsed ?? 0));
+          return mv && mv.category !== MoveCategory.STATUS && (mv.power ?? 0) > 0 && curPp > 0;
+        });
+        let matchup = evaluateMonMatchup(bench, aliveEnemies, false);
+        // Never send out a 0-PP / Curse-only bench mon in Wave 200 Eternamax ahead of live attackers!
+        if (!benchHasAttackPp) {
+          matchup -= 500;
+        }
         candidates.push({
           action: ACTION_RANGES.SWITCH_START + i,
           score: matchup,

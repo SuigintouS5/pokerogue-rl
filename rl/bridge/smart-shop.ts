@@ -1077,7 +1077,7 @@ export function pickSmartShopAction(
     return t.includes("elixir") || t.includes("ether");
   });
   const allowEndgameReroll =
-    wave >= 196 && wave <= 199 && !needHeal && !needRevive && bestScore < 130 && (wave === 199 || money >= 18000);
+    wave >= 196 && wave <= 199 && !needHeal && !needRevive && bestScore < 130 && (wave === 199 || money >= 35000);
   const allowW164Reroll = wave === 164 && bestScore < 115 && money >= 50000;
   const allowEmergencyPpReroll =
     !hasPpRewardOffered
