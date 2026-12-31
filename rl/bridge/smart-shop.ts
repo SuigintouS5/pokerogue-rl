@@ -1010,7 +1010,8 @@ export function pickSmartShopAction(
     const t = `${String(opt?.type?.name ?? "")} ${String((opt?.type as any)?.id ?? "")}`.toLowerCase();
     return t.includes("elixir") || t.includes("ether");
   });
-  const allowEndgameReroll = wave >= 196 && wave <= 199 && bestScore < 130;
+  const allowEndgameReroll =
+    wave >= 196 && wave <= 199 && !needHeal && !needRevive && bestScore < 130 && (wave === 199 || money >= 18000);
   const allowW164Reroll = wave === 164 && bestScore < 115 && money >= 50000;
   const allowEmergencyPpReroll =
     !hasPpRewardOffered

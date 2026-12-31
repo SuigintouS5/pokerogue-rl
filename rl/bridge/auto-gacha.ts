@@ -903,9 +903,11 @@ export function buildStartersFromUnlockedPool(
     });
 
     const finalBst = getFinalEvolutionBst(speciesId);
+    const hyperCarryBstBonus = finalBst >= 670 ? 45 : finalBst >= 600 && baseCost >= 7 ? 20 : 0;
     const carryScore =
       baseCost * 16
       + finalBst * 0.22
+      + hyperCarryBstBonus
       + (hasPassive ? 32 : 0)
       + unlockedEggMoves.length * 16
       + (hasSetupOrSpreadEggMove ? 24 : 0)
