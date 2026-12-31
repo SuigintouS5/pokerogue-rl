@@ -1035,22 +1035,42 @@ export function buildStartersFromUnlockedPool(
         }
       }
 
-      // Defensive synergy: reward resisting types that our Carry (or 2+ teammates) are weak to
-      let coveredWeaknesses = 0;
+      // Defensive synergy:
+      // 1) Reward resisting (<=0.5x) or being IMMUNE (0x) to types our Carry or 2+ teammates are weak to!
+      // 2) Moderately penalize stacking 3+ teammates weak to the SAME attacking type (e.g. 3x Ground weak!)
+      //    while capping penalty at -45 so we never sacrifice a 600-BST Passive Co-Carry for weak filler.
+      let defensiveBonus = 0;
+      let sharedWeakPenalty = 0;
+      const LETHAL_BOSS_ATK_TYPES = new Set<PokemonType>([
+        PokemonType.GROUND,
+        PokemonType.ICE,
+        PokemonType.FAIRY,
+        PokemonType.DRAGON,
+        PokemonType.DARK,
+        PokemonType.ROCK,
+      ]);
       for (let atk = 0; atk < NUM_REGULAR_TYPES; atk++) {
         const atkType = atk as PokemonType;
         const carryWeak = carry ? getSpeciesTypeMultiplier(atkType, carry.types) >= 2 : false;
         let teamWeakCount = 0;
         for (const m of chosen) {
-          if (getSpeciesTypeMultiplier(atkType, m.types) >= 2) {
-            teamWeakCount++;
+          const mult = getSpeciesTypeMultiplier(atkType, m.types);
+          if (mult >= 4) {
+            teamWeakCount += 1.5;
+          } else if (mult >= 2) {
+            teamWeakCount += 1;
           }
         }
-        if ((carryWeak || teamWeakCount >= 2) && getSpeciesTypeMultiplier(atkType, c.types) <= 0.5) {
-          coveredWeaknesses++;
+        const candMult = getSpeciesTypeMultiplier(atkType, c.types);
+        if ((carryWeak || teamWeakCount >= 2) && candMult === 0) {
+          defensiveBonus += 18;
+        } else if ((carryWeak || teamWeakCount >= 2) && candMult <= 0.5) {
+          defensiveBonus += 10;
+        } else if (candMult >= 2 && (teamWeakCount >= 2 || (candMult >= 4 && teamWeakCount >= 1))) {
+          sharedWeakPenalty += LETHAL_BOSS_ATK_TYPES.has(atkType) ? 24 : 16;
         }
       }
-      score += Math.min(36, coveredWeaknesses * 10);
+      score += Math.min(42, defensiveBonus) - Math.min(45, sharedWeakPenalty);
 
       if (score > bestSynergyScore) {
         bestSynergyScore = score;

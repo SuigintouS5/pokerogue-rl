@@ -400,17 +400,24 @@ class HeadlessPokeRogueSession {
               this.bestAttemptCrit = { turn: crit.turn, action: crit.action };
             }
 
-            if (this.retriesUsedOnWave < 3) {
-              // Stage 1: ban Turn-1 action to explore 3 distinct openings & RNG seeds
+            if (this.retriesUsedOnWave < 3 || !this.bestAttemptCrit || this.bestAttemptCrit.turn === 0) {
+              // Stage 1 (or if best attempt already lost a mon on Turn 0):
+              // ban Turn-0 action to explore genuinely distinct openings & RNG trajectories!
               const t0Set = this.bannedByTurn.get(0) ?? new Set<number>();
               t0Set.add(this.waveTurnActions[0].action);
               this.bannedByTurn.set(0, t0Set);
               this.forcedTurn1Action = null;
             } else {
-              // Stage 2: replay best Turn-1 opening and branch right at the critical mid-fight turn!
+              // Stage 2: replay best Turn-1 opening (only when its turning point is at turn >= 1!)
+              // and branch right at the critical mid-fight turning point!
               this.bannedByTurn.delete(0);
               this.forcedTurn1Action = this.bestAttemptTurn1;
-              const targetCrit = this.retriesUsedOnWave === 3 && this.bestAttemptCrit ? this.bestAttemptCrit : crit;
+              const targetCrit =
+                this.retriesUsedOnWave === 3 && this.bestAttemptCrit
+                  ? this.bestAttemptCrit
+                  : crit.turn > 0
+                    ? crit
+                    : this.bestAttemptCrit;
               const critSet = this.bannedByTurn.get(targetCrit.turn) ?? new Set<number>();
               critSet.add(targetCrit.action);
               this.bannedByTurn.set(targetCrit.turn, critSet);

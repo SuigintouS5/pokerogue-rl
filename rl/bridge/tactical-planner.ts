@@ -807,7 +807,7 @@ export function planOptimalAction(
         }
 
         const canSwitch = actingMon.canSwitch?.() ?? true;
-        const ab = runAlphaBetaSearch(scene, canSwitch, 5, 35, 8000);
+        const ab = runAlphaBetaSearch(scene, canSwitch, 5, 35, 8000, bannedActions);
         if (ab && ab.candidates.length > 0) {
           const filtered =
             bannedActions && bannedActions.size > 0

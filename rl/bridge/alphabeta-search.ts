@@ -1759,13 +1759,43 @@ export function runAlphaBetaSearch(
   maxDepth = 5,
   timeBudgetMs = 35,
   maxNodes = 8000,
+  bannedActions?: ReadonlySet<number>,
 ): AlphaBetaResult | null {
   const rootState = buildInitialState(scene);
   if (!rootState) {
     return null;
   }
 
-  const rootActions = getOrderedPlayerActions(rootState, canSwitch);
+  let rootActions = getOrderedPlayerActions(rootState, canSwitch);
+  if (bannedActions && bannedActions.size > 0) {
+    rootActions = rootActions.filter(a => !bannedActions.has(a.action));
+    // Smart Retry Tree Search: if standard root pruning left <2 unbanned choices,
+    // unlock all legal non-banned moves & alive switches so retries explore genuinely new lines!
+    if (rootActions.length < 2) {
+      const seen = new Set(rootActions.map(a => a.action));
+      const pMon = rootState.playerParty[rootState.pActive];
+      for (const mv of pMon.moves) {
+        if (mv.usable && mv.pp > 0 && !bannedActions.has(mv.index) && !seen.has(mv.index)) {
+          rootActions.push({ action: mv.index, label: `${mv.name} [Retry]`, hint: -10 });
+          seen.add(mv.index);
+        }
+      }
+      if (canSwitch) {
+        for (let i = 0; i < rootState.playerParty.length; i++) {
+          const swAct = ACTION_RANGES.SWITCH_START + i;
+          if (
+            i !== rootState.pActive
+            && rootState.playerParty[i].hp > 0
+            && !bannedActions.has(swAct)
+            && !seen.has(swAct)
+          ) {
+            rootActions.push({ action: swAct, label: `Đổi → ${rootState.playerParty[i].name} [Retry]`, hint: -15 });
+            seen.add(swAct);
+          }
+        }
+      }
+    }
+  }
   if (rootActions.length === 0) {
     return null;
   }
