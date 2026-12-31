@@ -548,6 +548,42 @@ function scoreRewardItem(
     score += 28;
   }
 
+  // Mystical Rock (extends Weather & Terrain duration by +2 turns/stack): high value for weather/terrain Carries (Groudon, Koraidon, Kyogre, Miraidon, Abomasnow...)!
+  if (text.includes("mystical_rock") || text.includes("mystical rock") || text.includes("fieldeffect")) {
+    const ab1 = String(carry?.getAbility?.()?.name ?? "").toLowerCase();
+    const ab2 = (carry as any)?.hasPassive?.()
+      ? String((carry as any)?.getPassiveAbility?.()?.name ?? "").toLowerCase()
+      : "";
+    const WEATHER_TERRAIN_ABS = new Set([
+      "drought",
+      "orichalcum pulse",
+      "drizzle",
+      "sand stream",
+      "snow warning",
+      "electric surge",
+      "hadron engine",
+      "grassy surge",
+      "psychic surge",
+      "misty surge",
+      "seed sower",
+    ]);
+    const carryHasWeatherOrTerrain =
+      WEATHER_TERRAIN_ABS.has(ab1)
+      || WEATHER_TERRAIN_ABS.has(ab2)
+      || (carry?.getMoveset?.() ?? []).some(pm => {
+        const mn = String(pm?.getMove?.()?.name ?? "").toLowerCase();
+        return (
+          mn === "sunny day"
+          || mn === "rain dance"
+          || mn === "sandstorm"
+          || mn === "snowscape"
+          || mn === "hail"
+          || mn.endsWith(" terrain")
+        );
+      });
+    score += carryHasWeatherOrTerrain ? 46 : 8;
+  }
+
   // Wide Lens is S-tier when Carry relies on <100% accuracy moves (Blizzard, Dark Void, Hydro Pump, Stone Edge...)
   if (text.includes("wide_lens") || text.includes("wide lens")) {
     const carryHasImperfectAcc = (carry?.getMoveset?.() ?? []).some(pm => {
