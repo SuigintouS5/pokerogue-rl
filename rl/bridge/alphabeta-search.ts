@@ -61,6 +61,7 @@ interface SimMon {
   sitrusBerries: number;
   lumBerries: number;
   soulDewStacks: number;
+  critBoost: number;
   hasItem: boolean;
   turnCount: number;
   typeBoosts: Record<number, number>;
@@ -158,6 +159,34 @@ const ALWAYS_CRIT_MOVES = new Set([
   "storm throw",
   "frost breath",
   "zippy zap",
+]);
+
+const HIGH_CRIT_MOVES = new Set([
+  "stone edge",
+  "leaf blade",
+  "night slash",
+  "cross chop",
+  "psycho cut",
+  "shadow claw",
+  "crabhammer",
+  "aqua cutter",
+  "spacial rend",
+  "aeroblast",
+  "drill run",
+  "slash",
+  "air cutter",
+  "ivy cudgel",
+  "triple arrows",
+  "dire claw",
+  "snipe shot",
+  "esper wing",
+  "blaze kick",
+  "cross poison",
+  "karate chop",
+  "razor leaf",
+  "poison tail",
+  "attack order",
+  "shadow blast",
 ]);
 const BOUNCEABLE_STATUS_MOVES = new Set([
   "leech seed",
@@ -692,9 +721,15 @@ function calcDamage(
       atk *= 2.0;
     }
   }
-  const isAlwaysCrit = ALWAYS_CRIT_MOVES.has(move.lowerName);
+  const defenderBlocksCrit =
+    !ignoreDefAb && (hasAbility(defender, "battle armor") || hasAbility(defender, "shell armor"));
+  const critStage =
+    (attacker.critBoost ?? 0)
+    + (hasAbility(attacker, "super luck") ? 1 : 0)
+    + (HIGH_CRIT_MOVES.has(move.lowerName) ? 1 : 0);
+  const isAlwaysCrit = !defenderBlocksCrit && (ALWAYS_CRIT_MOVES.has(move.lowerName) || critStage >= 3);
   const defStatIdx = PSYSHOCK_MOVES.has(move.lowerName) ? Stat.DEF : isPhys ? Stat.DEF : Stat.SPDEF;
-  // Always-Crit moves (Wicked Blow, Flower Trick, Surging Strikes, Storm Throw) ignore positive Def/SpDef boosts!
+  // Always-Crit moves (Wicked Blow, Flower Trick, Surging Strikes, or Stage 3+ Focus Energy + High-Crit!) ignore positive Def/SpDef boosts!
   const ignorePosDef = isAlwaysCrit && (defender.stages[defStatIdx] ?? 0) > 0;
   let def = effStat(defender, defStatIdx, ignoreDefStages || ignorePosDef);
   // Audit Fix: Gen 9 Weather defense boosts (Snow +50% Ice Def, Sandstorm +50% Rock SpDef, suppressed by Cloud Nine/Air Lock!)
@@ -815,8 +850,16 @@ function calcDamage(
     }
   }
   // Upgrade #4: Always-Crit moves deal 1.5x, Multi Lens adds extra hits (+25% per stack!)
-  if (isAlwaysCrit) {
-    specialMult *= 1.5;
+  // Crit stage expected multiplier (Gen 6+: Stage 0=1/24, 1=1/8, 2=1/2, 3+=100%; Sniper boosts crit to 2.25x!)
+  if (!defenderBlocksCrit) {
+    const critMult = hasAbility(attacker, "sniper") ? 2.25 : 1.5;
+    if (isAlwaysCrit) {
+      specialMult *= critMult;
+    } else if (critStage === 2) {
+      specialMult *= 1 + 0.5 * (critMult - 1);
+    } else if (critStage === 1) {
+      specialMult *= 1 + 0.125 * (critMult - 1);
+    }
   }
   if (attacker.multiLensStacks > 0) {
     specialMult *= 1 + 0.25 * attacker.multiLensStacks;
@@ -932,6 +975,7 @@ function snapshotMon(scene: BattleScene, mon: Pokemon, partyIndex: number, check
   let sitrusBerries = 0;
   let lumBerries = 0;
   let soulDewStacks = 0;
+  let scopeLensStacks = 0;
   let hasAirBalloon = false;
   let hasItem = false;
   const typeBoosts: Record<number, number> = {};
@@ -970,6 +1014,8 @@ function snapshotMon(scene: BattleScene, mon: Pokemon, partyIndex: number, check
         reviverSeed = true;
       } else if (idLower.includes("soul_dew")) {
         soulDewStacks += stacks;
+      } else if (idLower.includes("scope_lens") || idLower.includes("razor_claw")) {
+        scopeLensStacks += stacks;
       }
     }
   }
@@ -1028,6 +1074,7 @@ function snapshotMon(scene: BattleScene, mon: Pokemon, partyIndex: number, check
     sitrusBerries,
     lumBerries,
     soulDewStacks,
+    critBoost: scopeLensStacks + ((mon as any).getTag?.(BattlerTagType.CRIT_BOOST) ? 2 : 0),
     hasItem,
     turnCount: Math.max(1, Number((mon as any).summonData?.waveTurnCount ?? (mon as any).turnCount ?? 1)),
     typeBoosts,
@@ -1249,13 +1296,33 @@ function applyMoveEffect(
     attacker.hp = Math.min(attacker.maxHp, attacker.hp + attacker.maxHp * 0.5);
   } else if (n === "swords dance") {
     attacker.stages[Stat.ATK] = clampStage(attacker.stages[Stat.ATK] + 2);
-  } else if (n === "dragon dance" || n === "victory dance") {
+  } else if (n === "dragon dance") {
     attacker.stages[Stat.ATK] = clampStage(attacker.stages[Stat.ATK] + 1);
+    attacker.stages[Stat.SPD] = clampStage(attacker.stages[Stat.SPD] + 1);
+  } else if (n === "victory dance") {
+    attacker.stages[Stat.ATK] = clampStage(attacker.stages[Stat.ATK] + 1);
+    attacker.stages[Stat.DEF] = clampStage(attacker.stages[Stat.DEF] + 1);
+    attacker.stages[Stat.SPD] = clampStage(attacker.stages[Stat.SPD] + 1);
+  } else if (n === "shift gear") {
+    attacker.stages[Stat.ATK] = clampStage(attacker.stages[Stat.ATK] + 1);
+    attacker.stages[Stat.SPD] = clampStage(attacker.stages[Stat.SPD] + 2);
+  } else if (n === "no retreat") {
+    attacker.stages[Stat.ATK] = clampStage(attacker.stages[Stat.ATK] + 1);
+    attacker.stages[Stat.DEF] = clampStage(attacker.stages[Stat.DEF] + 1);
+    attacker.stages[Stat.SPATK] = clampStage(attacker.stages[Stat.SPATK] + 1);
+    attacker.stages[Stat.SPDEF] = clampStage(attacker.stages[Stat.SPDEF] + 1);
     attacker.stages[Stat.SPD] = clampStage(attacker.stages[Stat.SPD] + 1);
   } else if (n === "quiver dance") {
     attacker.stages[Stat.SPATK] = clampStage(attacker.stages[Stat.SPATK] + 1);
     attacker.stages[Stat.SPDEF] = clampStage(attacker.stages[Stat.SPDEF] + 1);
     attacker.stages[Stat.SPD] = clampStage(attacker.stages[Stat.SPD] + 1);
+  } else if (n === "geomancy") {
+    // 2-turn charge handled in simulateTurn (enemy gets 2nd free hit before boost applies!)
+    attacker.stages[Stat.SPATK] = clampStage(attacker.stages[Stat.SPATK] + 2);
+    attacker.stages[Stat.SPDEF] = clampStage(attacker.stages[Stat.SPDEF] + 2);
+    attacker.stages[Stat.SPD] = clampStage(attacker.stages[Stat.SPD] + 2);
+  } else if (n === "tail glow") {
+    attacker.stages[Stat.SPATK] = clampStage(attacker.stages[Stat.SPATK] + 3);
   } else if (n === "nasty plot") {
     attacker.stages[Stat.SPATK] = clampStage(attacker.stages[Stat.SPATK] + 2);
   } else if (n === "calm mind") {
@@ -1264,6 +1331,18 @@ function applyMoveEffect(
   } else if (n === "bulk up" || n === "coil") {
     attacker.stages[Stat.ATK] = clampStage(attacker.stages[Stat.ATK] + 1);
     attacker.stages[Stat.DEF] = clampStage(attacker.stages[Stat.DEF] + 1);
+  } else if (n === "hone claws" || n === "howl") {
+    attacker.stages[Stat.ATK] = clampStage(attacker.stages[Stat.ATK] + 1);
+  } else if (n === "iron defense" || n === "acid armor") {
+    attacker.stages[Stat.DEF] = clampStage(attacker.stages[Stat.DEF] + 2);
+  } else if (n === "cotton guard") {
+    attacker.stages[Stat.DEF] = clampStage(attacker.stages[Stat.DEF] + 3);
+  } else if (n === "amnesia") {
+    attacker.stages[Stat.SPDEF] = clampStage(attacker.stages[Stat.SPDEF] + 2);
+  } else if (n === "agility" || n === "rock polish" || n === "autotomize") {
+    attacker.stages[Stat.SPD] = clampStage(attacker.stages[Stat.SPD] + 2);
+  } else if (n === "focus energy" || n === "dragon cheer") {
+    attacker.critBoost = Math.max(attacker.critBoost ?? 0, 2);
   } else if (n === "shell smash") {
     attacker.stages[Stat.ATK] = clampStage(attacker.stages[Stat.ATK] + 2);
     attacker.stages[Stat.SPATK] = clampStage(attacker.stages[Stat.SPATK] + 2);
@@ -1476,6 +1555,14 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
       }
     }
 
+    // Geomancy 2-turn charge: opponent gets a 2nd free attack on the charge turn before +2 SpAtk/+2 SpDef/+2 Spd completes!
+    if (pMove && !forcePlayerMiss && pMove.lowerName === "geomancy" && pMon.hp > 0 && eMon.hp > 0) {
+      next.turns += 1;
+      if (eMove && eMon.status !== StatusEffect.SLEEP) {
+        applyMoveEffect(eMon, eMove, pMon, next.weather, next.terrain, false, false, true);
+      }
+    }
+
     // Recharge moves (Eternabeam, Hyper Beam, Giga Impact...): if the battle is NOT over after the hit,
     // the player loses the entire next turn recharging and eats a FREE enemy attack!
     if (pMove && !forcePlayerMiss && RECHARGE_MOVES.has(pMove.lowerName) && pMon.hp > 0) {
@@ -1635,6 +1722,10 @@ const USEFUL_STATUS_MOVES = new Set([
   "shift gear",
   "tail glow",
   "victory dance",
+  "geomancy",
+  "no retreat",
+  "focus energy",
+  "dragon cheer",
   "belly drum",
   "leech seed",
   "salt cure",
@@ -1809,8 +1900,14 @@ function getOrderedPlayerActions(
           continue;
         }
       }
-      // Never waste a turn re-casting Leech Seed on a target that is already seeded!
+      // Never waste a turn re-casting Leech Seed on a target that is already seeded, or Focus Energy when already boosted!
       if (mv.lowerName === "leech seed" && eMon.seeded && hasDamagingOption) {
+        continue;
+      }
+      if (
+        (mv.lowerName === "focus energy" || mv.lowerName === "dragon cheer")
+        && (pMon.critBoost >= 2 || pMon.hp / pMon.maxHp < 0.45 || !hasDamagingOption)
+      ) {
         continue;
       }
       // Only consider setup/DoT/sleep when enemy is not already almost dead
