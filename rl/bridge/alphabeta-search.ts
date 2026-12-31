@@ -16,7 +16,6 @@ import {
   PokemonHeldItemModifier,
   TurnHealModifier,
 } from "#modifiers/modifier";
-import { calculateBossSegmentDamage } from "#utils/damage";
 import { ACTION_RANGES } from "./protocol";
 
 const NUM_REGULAR_TYPES = 18;
@@ -914,33 +913,12 @@ function calcDamage(
   const rollFactor = isEnemyAttack ? 1.0 : 0.9;
   let dmg = base * stab * eff * wtMult * itemMult * specialMult * rollFactor * accMult;
 
-  // Exact PokéRogue Boss HP Shield Bar capping (uses real calculateBossSegmentDamage from #utils/damage!):
-  // Accurately models multi-bar breaks via log2(leftoverDamage / segmentHp) AND sequential Multi Lens hits!
-  if (defender.bossSegments > 1 && defender.bossSegmentIndex >= 1 && dmg > 0) {
+  // Boss HP Shield Bar capping (Wave 10, 195, 200 Eternatus); Multi Lens breaks through extra bars!
+  if (defender.bossSegments > 1 && defender.bossSegmentIndex >= 1 && attacker.multiLensStacks === 0) {
     const segmentSize = defender.maxHp / defender.bossSegments;
-    if (attacker.multiLensStacks > 0) {
-      const totalHits = 1 + attacker.multiLensStacks;
-      const totalMult = 1 + 0.25 * attacker.multiLensStacks;
-      const rawSingleHit = dmg / totalMult;
-      let simHp = defender.hp;
-      let simSeg = defender.bossSegmentIndex;
-      let totalDealt = 0;
-      for (let h = 0; h < totalHits && simHp > 0; h++) {
-        const hitRaw = h === 0 ? rawSingleHit : rawSingleHit * 0.25;
-        const [adj, cleared] =
-          simSeg >= 1 ? calculateBossSegmentDamage(hitRaw, simHp, segmentSize, 0, simSeg) : [hitRaw, 0];
-        const dealt = Math.min(simHp, adj);
-        simHp -= dealt;
-        totalDealt += dealt;
-        if (simSeg >= 1 && cleared <= simSeg) {
-          simSeg = Math.max(0, cleared - 1);
-        }
-      }
-      dmg = totalDealt;
-    } else {
-      const [adj] = calculateBossSegmentDamage(dmg, defender.hp, segmentSize, 0, defender.bossSegmentIndex);
-      dmg = adj;
-    }
+    const shieldFloor = segmentSize * defender.bossSegmentIndex;
+    const maxAllowedThroughBar = Math.max(segmentSize * 0.25, defender.hp - shieldFloor + segmentSize * 0.15);
+    dmg = Math.min(dmg, maxAllowedThroughBar);
   }
 
   // Sturdy (ability OR passive) prevents OHKO from full HP (unless multi-hit, Multi Lens, or Mold Breaker)
