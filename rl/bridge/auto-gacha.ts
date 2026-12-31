@@ -946,17 +946,22 @@ export function buildStartersFromUnlockedPool(
       }
 
       let score = c.carryScore * 0.55;
-      // Slot 1 & Slot 2: strongly favor high-tier Co-Carries (especially Passive + 4-Egg-Move 600-BST powerhouses like Garchomp/Aegislash!)
-      // OR pack cheap 0.25-1.0 cost Shiny/Utility supports when an 8-cost Hyper-Carry leaves <= 2.5 budget!
+      const hasPassiveCoCarry = Boolean(((starterData as any)[c.speciesId]?.passiveAttr ?? 0) & PassiveAttr.UNLOCKED);
+      // Slot 1 & Slot 2: lock in 2 real Passive Co-Carries (baseCost >= 4 pseudo-legendaries like Garchomp/Aegislash,
+      // or baseCost === 3 Passive+4-Egg starters like Cinderace/Skeledirge/Blaziken) BEFORE spending slots on Pickup/Shiny!
+      // Exception: if an 8-cost Hyper-Carry leaves <= 2.5 budget, pack cheap 0.25-1.0 cost Shiny/Utility supports.
       if (remainingCost <= 2.5 && chosen.length <= 2) {
         if (c.cost <= 0.5) {
           score += 55;
         } else if (c.cost <= 1) {
           score += 25;
         }
-      } else if (chosen.length <= 2 && c.baseCost >= 4) {
-        const hasPassiveCoCarry = Boolean(((starterData as any)[c.speciesId]?.passiveAttr ?? 0) & PassiveAttr.UNLOCKED);
-        score += hasPassiveCoCarry ? 105 : 70;
+      } else if (chosen.length <= 2) {
+        if (c.baseCost >= 4) {
+          score += hasPassiveCoCarry ? 125 : 80;
+        } else if (c.baseCost === 3 && hasPassiveCoCarry && c.unlockedEggMoves.length >= 3) {
+          score += 95;
+        }
       }
       if (c.hasPokerus && !teamHasPokerus) {
         // Scale PokéRus bonus inversely with starter cost so cheap 1-3 cost carriers are valued
@@ -964,13 +969,14 @@ export function buildStartersFromUnlockedPool(
         score += c.cost <= 2 ? 50 : c.cost === 3 ? 35 : c.cost === 4 ? 18 : 8;
       }
       if (c.isUtility && !teamHasUtility && c.cost <= 3) {
-        // Pickup / Honey Gather farms Berries, Type Boosters, Lucky Eggs & money all run long (used in 11/21 W200 wins!)
-        score += c.cost <= 2 ? 75 : 50;
+        // Pickup / Honey Gather shines in Slots 3..5 (or when budget <= 2.5) without crowding out Slots 1-2 Co-Carries!
+        const utilBonus = chosen.length >= 3 || remainingCost <= 2.5 ? (c.cost <= 2 ? 85 : 55) : 15;
+        score += utilBonus;
       }
       if (c.shinyLuck > 0) {
-        // Boost Shiny Luck especially for slots 2..5 (after securing Carry + Co-Carry) to upgrade Shop item rarity!
-        const luckWeight = chosen.length >= 2 ? 22 : 14;
-        score += c.shinyLuck * (luckWeight / Math.max(1, c.cost));
+        // Maximize Shiny Luck in Slots 3..5 (after locking Carry + 2 Co-Carries) to upgrade Shop item rarity!
+        const luckWeight = chosen.length >= 3 || remainingCost <= 2.5 ? 24 : 6;
+        score += c.shinyLuck * (luckWeight / Math.max(0.5, c.cost));
       }
 
       // Type diversity + Wave 195 Rayquaza / Wave 200 Eternatus counter coverage
