@@ -53,6 +53,7 @@ interface SimMon {
   stages: [number, number, number, number, number, number]; // dummy0, ATK, DEF, SPATK, SPDEF, SPD
   status: StatusEffect;
   sleepTurns: number;
+  protectedLastTurn: boolean;
   seeded: boolean;
   leftoversStacks: number;
   shellBellStacks: number;
@@ -79,6 +80,8 @@ interface SimState {
   trickRoom: boolean;
   enemyReflect: boolean;
   enemyLightScreen: boolean;
+  enemyStealthRock: boolean;
+  enemySpikes: number;
   turns: number;
   ppSpent: number;
 }
@@ -97,6 +100,16 @@ export interface AlphaBetaResult {
   prunes: number;
   candidates: AlphaBetaCandidate[];
 }
+
+const PROTECT_MOVES = new Set([
+  "protect",
+  "detect",
+  "king's shield",
+  "spiky shield",
+  "baneful bunker",
+  "silk trap",
+  "obstruct",
+]);
 
 const HEAL_MOVES = new Set([
   "recover",
@@ -1115,6 +1128,7 @@ function snapshotMon(
     ],
     status: mon.status?.effect ?? StatusEffect.NONE,
     sleepTurns: mon.status?.effect === StatusEffect.SLEEP ? 2 : 0,
+    protectedLastTurn: false,
     seeded: Boolean((mon as any).getTag?.(BattlerTagType.SEEDED)),
     leftoversStacks,
     shellBellStacks,
@@ -1132,10 +1146,18 @@ function snapshotMon(
   };
 }
 
-function readArenaFlags(scene: BattleScene): { trickRoom: boolean; enemyReflect: boolean; enemyLightScreen: boolean } {
+function readArenaFlags(scene: BattleScene): {
+  trickRoom: boolean;
+  enemyReflect: boolean;
+  enemyLightScreen: boolean;
+  enemyStealthRock: boolean;
+  enemySpikes: number;
+} {
   let trickRoom = false;
   let enemyReflect = false;
   let enemyLightScreen = false;
+  let enemyStealthRock = false;
+  let enemySpikes = 0;
   const tags: any[] = (scene.arena as any)?.tags ?? [];
   for (const tag of tags) {
     const tName = String(tag?.tagType ?? tag?.constructor?.name ?? "").toLowerCase();
@@ -1149,9 +1171,13 @@ function readArenaFlags(scene: BattleScene): { trickRoom: boolean; enemyReflect:
       enemyReflect = true;
     } else if (isEnemySide && (tName.includes("light_screen") || tName.includes("lightscreen"))) {
       enemyLightScreen = true;
+    } else if (isEnemySide && (tName.includes("stealth_rock") || tName.includes("stealthrock"))) {
+      enemyStealthRock = true;
+    } else if (isEnemySide && tName.includes("spikes") && !tName.includes("toxic")) {
+      enemySpikes = Math.min(3, Math.max(enemySpikes, Number(tag?.layers ?? 1)));
     }
   }
-  return { trickRoom, enemyReflect, enemyLightScreen };
+  return { trickRoom, enemyReflect, enemyLightScreen, enemyStealthRock, enemySpikes };
 }
 
 function buildInitialState(scene: BattleScene): SimState | null {
@@ -1185,6 +1211,8 @@ function buildInitialState(scene: BattleScene): SimState | null {
     trickRoom: arenaFlags.trickRoom,
     enemyReflect: arenaFlags.enemyReflect,
     enemyLightScreen: arenaFlags.enemyLightScreen,
+    enemyStealthRock: arenaFlags.enemyStealthRock,
+    enemySpikes: arenaFlags.enemySpikes,
     turns: 0,
     ppSpent: 0,
   };
@@ -1590,23 +1618,72 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
     };
 
     if (pFirst) {
-      executePlayerMove();
-      const powderTriggered =
-        pMove?.lowerName === "powder"
-        && !forcePlayerMiss
-        && pMon.hp > 0
-        && eMon.hp > 0
-        && eMove?.type === PokemonType.FIRE
-        && getEffectiveWeather(next.weather, pMon, eMon) !== WeatherType.HEAVY_RAIN;
-      if (powderTriggered) {
-        if (!hasAbility(eMon, "magic guard")) {
-          eMon.hp = Math.max(0, eMon.hp - Math.floor(eMon.maxHp / 4));
+      const pIsProtect = Boolean(
+        pMove && !forcePlayerMiss && PROTECT_MOVES.has(pMove.lowerName) && !pMon.protectedLastTurn,
+      );
+      if (pIsProtect && pMove) {
+        if (pMove.pp > 0) {
+          pMove.pp--;
         }
-      } else if (eMove && eMon.hp > 0 && pMon.hp > 0 && eMon.status !== StatusEffect.SLEEP) {
-        applyMoveEffect(eMon, eMove, pMon, next.weather, next.terrain, false, false, true);
-        applyMoveWeatherTerrain(eMove, next);
+        if (pMove.lowerName === "king's shield" && hasAbility(pMon, "stance change")) {
+          pMon.isBladeForme = false;
+        }
+        pMon.protectedLastTurn = true;
+        // Enemy attack is blocked by Protect / King's Shield / Spiky Shield!
+        if (eMove && eMon.hp > 0 && eMon.status !== StatusEffect.SLEEP) {
+          if (eMove.pp > 0) {
+            eMove.pp--;
+          }
+          if (eMove.category === MoveCategory.PHYSICAL && eMove.power > 0) {
+            if (pMove.lowerName === "spiky shield" && !hasAbility(eMon, "magic guard")) {
+              eMon.hp = Math.max(0, eMon.hp - Math.floor(eMon.maxHp / 8));
+            } else if (pMove.lowerName === "king's shield" && !hasAbility(eMon, "clear body")) {
+              eMon.stages[Stat.ATK] = clampStage(eMon.stages[Stat.ATK] - 1);
+            }
+          }
+        }
+      } else {
+        pMon.protectedLastTurn = false;
+        const eHpBeforePlayer = eMon.hp;
+        executePlayerMove();
+        // Stealth Rock / Spikes setup on opponent side
+        if (pMove && !forcePlayerMiss && pMon.hp > 0) {
+          if (pMove.lowerName === "stealth rock") {
+            next.enemyStealthRock = true;
+          } else if (pMove.lowerName === "spikes") {
+            next.enemySpikes = Math.min(3, next.enemySpikes + 1);
+          }
+        }
+        // Fake Out (+3 prio, Turn 1): flinches opponent and cancels their turn if it dealt damage!
+        const fakeOutFlinch =
+          pMove?.lowerName === "fake out"
+          && !forcePlayerMiss
+          && pMon.turnCount === 1
+          && eMon.hp < eHpBeforePlayer
+          && !hasAbility(eMon, "inner focus")
+          && !hasAbility(eMon, "shield dust");
+        const powderTriggered =
+          pMove?.lowerName === "powder"
+          && !forcePlayerMiss
+          && pMon.hp > 0
+          && eMon.hp > 0
+          && eMove?.type === PokemonType.FIRE
+          && getEffectiveWeather(next.weather, pMon, eMon) !== WeatherType.HEAVY_RAIN;
+        if (powderTriggered) {
+          if (!hasAbility(eMon, "magic guard")) {
+            eMon.hp = Math.max(0, eMon.hp - Math.floor(eMon.maxHp / 4));
+          }
+        } else if (!fakeOutFlinch && eMove && eMon.hp > 0 && pMon.hp > 0 && eMon.status !== StatusEffect.SLEEP) {
+          applyMoveEffect(eMon, eMove, pMon, next.weather, next.terrain, false, false, true);
+          applyMoveWeatherTerrain(eMove, next);
+          if (eMove.lowerName === "rapid spin" || eMove.lowerName === "defog") {
+            next.enemyStealthRock = false;
+            next.enemySpikes = 0;
+          }
+        }
       }
     } else {
+      pMon.protectedLastTurn = false;
       const pHpBeforeEnemy = pMon.hp;
       if (eMove && eMon.hp > 0 && pMon.hp > 0 && eMon.status !== StatusEffect.SLEEP) {
         applyMoveEffect(eMon, eMove, pMon, next.weather, next.terrain, false, false, true);
@@ -1616,6 +1693,13 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
       const lostFocus = pMove?.lowerName === "focus punch" && pMon.hp < pHpBeforeEnemy;
       if (!lostFocus) {
         executePlayerMove();
+        if (pMove && !forcePlayerMiss && pMon.hp > 0) {
+          if (pMove.lowerName === "stealth rock") {
+            next.enemyStealthRock = true;
+          } else if (pMove.lowerName === "spikes") {
+            next.enemySpikes = Math.min(3, next.enemySpikes + 1);
+          }
+        }
       }
     }
 
@@ -1724,12 +1808,23 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
     }
   }
 
-  // Free switch-in on faint (captures tactical sacrifice / free switch + entry weather/terrain overwrite!)
+  // Free switch-in on faint (captures tactical sacrifice / free switch + entry weather/terrain + Stealth Rock/Spikes!)
   if (eMon.hp <= 0) {
     const nextE = next.enemyParty.findIndex(m => m.hp > 0);
     if (nextE >= 0) {
       next.eActive = nextE;
-      applyEntryWeatherTerrain(next.enemyParty[nextE], next);
+      const newE = next.enemyParty[nextE];
+      if (!hasAbility(newE, "magic guard")) {
+        if (next.enemyStealthRock) {
+          const rockEff = typeEff(PokemonType.ROCK, newE.types);
+          newE.hp = Math.max(0, newE.hp - Math.floor(newE.maxHp * 0.125 * rockEff));
+        }
+        if (next.enemySpikes > 0 && isGrounded(newE) && newE.hp > 0) {
+          const spikeFrac = next.enemySpikes === 1 ? 1 / 8 : next.enemySpikes === 2 ? 1 / 6 : 1 / 4;
+          newE.hp = Math.max(0, newE.hp - Math.floor(newE.maxHp * spikeFrac));
+        }
+      }
+      applyEntryWeatherTerrain(newE, next);
     }
   }
   if (pMon.hp <= 0) {
@@ -1806,6 +1901,13 @@ const USEFUL_STATUS_MOVES = new Set([
   "leech seed",
   "salt cure",
   "powder",
+  "stealth rock",
+  "spikes",
+  "protect",
+  "detect",
+  "king's shield",
+  "spiky shield",
+  "baneful bunker",
   "curse",
   "toxic",
   "will-o-wisp",
@@ -1880,7 +1982,10 @@ function evaluateState(state: SimState): number {
         + (eActive.status === StatusEffect.SLEEP ? 180 : 0)
       : 0;
 
-  // Strongly value killing enemies (-eAlive*520, -eHpSum*520), Boss DoT, and tempo (-turns*40)
+  const hazardBonus =
+    eAlive >= 3 ? (state.enemyStealthRock ? 65 * (eAlive - 1) : 0) + state.enemySpikes * 28 * (eAlive - 1) : 0;
+
+  // Strongly value killing enemies (-eAlive*520, -eHpSum*520), Boss DoT, Hazards, and tempo (-turns*40)
   // so Alpha-Beta never stalls with status moves to push Enemy #2 behind the depth-3 horizon!
   return (
     pHpSum * 420
@@ -1889,6 +1994,7 @@ function evaluateState(state: SimState): number {
     - eAlive * 520
     + setupBonus
     + bossDotBonus
+    + hazardBonus
     - state.turns * 40
     - state.ppSpent * 4
   );
@@ -1976,6 +2082,22 @@ function getOrderedPlayerActions(
         if (!hasSpecMove || pMon.stats[Stat.ATK] > pMon.stats[Stat.SPATK] * 1.2 || pMon.stages[Stat.SPATK] >= 2) {
           continue;
         }
+      }
+      // Never spam Protect twice in a row (33% fail rate) or waste Stealth Rock / Spikes when already up or <=1 enemy!
+      if (
+        PROTECT_MOVES.has(mv.lowerName)
+        && (pMon.protectedLastTurn || (eMon.hp / eMon.maxHp < 0.35 && hasDamagingOption))
+      ) {
+        continue;
+      }
+      if (
+        mv.lowerName === "stealth rock"
+        && (state.enemyStealthRock || state.enemyParty.filter(m => m.hp > 0).length <= 1)
+      ) {
+        continue;
+      }
+      if (mv.lowerName === "spikes" && (state.enemySpikes >= 3 || state.enemyParty.filter(m => m.hp > 0).length <= 1)) {
+        continue;
       }
       // Never waste a turn re-casting Leech Seed on a target that is already seeded, or Focus Energy when already boosted!
       if (mv.lowerName === "leech seed" && eMon.seeded && hasDamagingOption) {
@@ -2086,6 +2208,7 @@ interface TtEntry {
   depth: number;
   value: number;
   flag: 0 | 1 | 2; // 0 = EXACT, 1 = LOWERBOUND (alpha), 2 = UPPERBOUND (beta)
+  bestAction?: number;
 }
 
 function makeStateKey(s: SimState): string {
@@ -2218,12 +2341,21 @@ export function runAlphaBetaSearch(
     }
 
     const pActions = getOrderedPlayerActions(state, depth >= 2);
+    // Stockfish TT Move Ordering: try previously-best TT action FIRST to maximize Alpha-Beta cutoffs!
+    if (cached && cached.bestAction !== undefined && cached.bestAction >= 0 && pActions.length > 1) {
+      const pvIdx = pActions.findIndex(a => a.action === cached.bestAction);
+      if (pvIdx > 0) {
+        const [pvAct] = pActions.splice(pvIdx, 1);
+        pActions.unshift(pvAct);
+      }
+    }
     const eMoves = getOrderedEnemyMoves(state);
     if (pActions.length === 0) {
       return evaluateState(state);
     }
 
     let bestVal = Number.NEGATIVE_INFINITY;
+    let bestAct = pActions[0].action;
     for (const pa of pActions) {
       // Min node: enemy picks worst-case counter move (prevents infinite 0-damage Bait/Pivot switch loops!)
       let worstForPlayer = Number.POSITIVE_INFINITY;
@@ -2243,6 +2375,7 @@ export function runAlphaBetaSearch(
       }
       if (worstForPlayer > bestVal) {
         bestVal = worstForPlayer;
+        bestAct = pa.action;
       }
       if (bestVal > alpha) {
         alpha = bestVal;
@@ -2258,7 +2391,7 @@ export function runAlphaBetaSearch(
 
     if (!timedOut && tt.size < 6000) {
       const flag: 0 | 1 | 2 = bestVal <= origAlpha ? 2 : bestVal >= beta ? 1 : 0;
-      tt.set(key, { depth, value: bestVal, flag });
+      tt.set(key, { depth, value: bestVal, flag, bestAction: bestAct });
     }
 
     return bestVal;
@@ -2278,23 +2411,45 @@ export function runAlphaBetaSearch(
     const iterCandidates: AlphaBetaCandidate[] = [];
     let alpha = Number.NEGATIVE_INFINITY;
     const eMoves = getOrderedEnemyMoves(rootState);
+    // Controlled Root-Only Immunity Bait/Pivot: identify enemy's top threat against our CURRENT mon
+    const preSwitchTopIdx = eMoves[0] ?? -1;
+    const preSwitchTopMove = preSwitchTopIdx >= 0 ? rootEMon.moves[preSwitchTopIdx] : undefined;
+    const preSwitchThreatDmg =
+      preSwitchTopMove && preSwitchTopMove.power > 0
+        ? calcDamage(
+            rootEMon,
+            preSwitchTopMove,
+            rootPMon,
+            rootState.weather,
+            rootState.terrain,
+            false,
+            false,
+            false,
+            true,
+          )
+        : 0;
 
     for (const cand of bestCandidates) {
       const isMove = cand.action >= ACTION_RANGES.MOVE_T0_START && cand.action < ACTION_RANGES.SWITCH_START;
+      const isSwitch = cand.action >= ACTION_RANGES.SWITCH_START && cand.action < ACTION_RANGES.BALL_T0_START;
       const pMove = isMove ? rootPMon.moves[cand.action] : undefined;
       const effAcc = pMove ? getEffectiveAccuracy(rootPMon, pMove, rootEMon, rootState.weather) : 1.0;
 
       // Branch 1: HIT (or Switch) — always check worst-case enemy moves to prevent fake 0-damage switch loops!
       let worstHit = Number.POSITIVE_INFINITY;
+      let preSwitchVal: number | null = null;
       for (const emIdx of eMoves.length > 0 ? eMoves : [-1]) {
         const nextState = simulateTurn(rootState, cand.action, emIdx, false);
         const val = searchMax(nextState, depth - 1, effAcc < 0.999 ? Number.NEGATIVE_INFINITY : alpha, worstHit);
+        if (emIdx === preSwitchTopIdx) {
+          preSwitchVal = val;
+        }
         if (val < worstHit) {
           worstHit = val;
         }
-        if (effAcc >= 0.999 && worstHit <= alpha) {
+        if (effAcc >= 0.999 && !isSwitch && worstHit <= alpha) {
           prunes++;
-          break; // Exact Alpha cutoff for 100%-acc moves & switches!
+          break; // Exact Alpha cutoff for 100%-acc moves!
         }
         if (timedOut) {
           break;
@@ -2302,6 +2457,23 @@ export function runAlphaBetaSearch(
       }
       if (timedOut) {
         break;
+      }
+
+      // Controlled Immunity Bait/Pivot (ROOT ONLY, when current mon is genuinely threatened >=45% HP
+      // AND switch-in is IMMUNE 0x or 4x-resists <=0.25x the enemy's top move — mathematically loop-free!):
+      if (isSwitch && preSwitchVal !== null && preSwitchTopMove && preSwitchThreatDmg >= rootPMon.hp * 0.45) {
+        const swSlot = cand.action - ACTION_RANGES.SWITCH_START;
+        const swMon = rootState.playerParty[swSlot];
+        if (swMon) {
+          const swEff = abilityTypeMultiplier(
+            preSwitchTopMove.type,
+            swMon,
+            typeEff(preSwitchTopMove.type, swMon.types),
+          );
+          if (swEff <= 0.25) {
+            worstHit = 0.35 * preSwitchVal + 0.65 * worstHit;
+          }
+        }
       }
 
       // Branch 2: MISS (Expectiminimax chance node for <100% accuracy moves!)
@@ -2641,6 +2813,14 @@ function getDoubleSlotActions(
         }
         const isPhysSetup = PHYSICAL_SETUP_MOVES.has(mv.lowerName);
         const isSpecSetup = SPECIAL_SETUP_MOVES.has(mv.lowerName);
+        if (PROTECT_MOVES.has(mv.lowerName) && !pMon.protectedLastTurn) {
+          actions.push({
+            action: base + mv.index,
+            label: `${mv.name}${tag} [Block]`,
+            hint: isMultiBarBoss ? 70 : 45,
+          });
+          continue;
+        }
         if (mv.lowerName === "powder") {
           const enemyHasFire = target.moves.some(em => em.pp > 0 && em.type === PokemonType.FIRE);
           if (enemyHasFire) {
@@ -3005,6 +3185,8 @@ function simulateDoubleTurn(
   queue.sort((a, b) => (b.prio === a.prio ? (next.trickRoom ? a.spd - b.spd : b.spd - a.spd) : b.prio - a.prio));
 
   const powderedEnemies = new Set<SimMon>();
+  const protectedMons = new Set<SimMon>();
+  const flinchedMons = new Set<SimMon>();
   for (const actor of queue) {
     if (actor.isPlayer) {
       const pIdx = next.pSlots[actor.slot];
@@ -3012,13 +3194,25 @@ function simulateDoubleTurn(
         continue;
       }
       const pMon = next.playerParty[pIdx];
-      if (!pMon || pMon.hp <= 0) {
+      if (!pMon || pMon.hp <= 0 || flinchedMons.has(pMon)) {
         continue;
       }
       const allyIdx = next.pSlots[actor.slot === 0 ? 1 : 0];
       const ally = allyIdx >= 0 ? next.playerParty[allyIdx] : null;
       const eOpps = next.eSlots.map(i => (i >= 0 ? next.enemyParty[i] : null)).filter((m): m is SimMon => Boolean(m));
       const primary = next.eSlots[actor.targetSlot] >= 0 ? next.enemyParty[next.eSlots[actor.targetSlot]] : null;
+      if (PROTECT_MOVES.has(actor.move.lowerName) && !pMon.protectedLastTurn) {
+        if (actor.move.pp > 0) {
+          actor.move.pp--;
+        }
+        if (actor.move.lowerName === "king's shield" && hasAbility(pMon, "stance change")) {
+          pMon.isBladeForme = false;
+        }
+        pMon.protectedLastTurn = true;
+        protectedMons.add(pMon);
+        continue;
+      }
+      pMon.protectedLastTurn = false;
       if (actor.move.lowerName === "powder" && primary && primary.hp > 0) {
         if (actor.move.pp > 0) {
           actor.move.pp--;
@@ -3026,8 +3220,19 @@ function simulateDoubleTurn(
         powderedEnemies.add(primary);
         continue;
       }
+      const primHpBefore = primary?.hp ?? 0;
       applyDoubleMove(pMon, actor.move, primary, eOpps, ally, next.weather, next.terrain, false);
       applyMoveWeatherTerrain(actor.move, next);
+      if (
+        actor.move.lowerName === "fake out"
+        && pMon.turnCount === 1
+        && primary
+        && primary.hp < primHpBefore
+        && !hasAbility(primary, "inner focus")
+        && !hasAbility(primary, "shield dust")
+      ) {
+        flinchedMons.add(primary);
+      }
 
       // Recharge move penalty if any enemy survives!
       if (RECHARGE_MOVES.has(actor.move.lowerName) && pMon.hp > 0 && next.enemyParty.some(m => m.hp > 0)) {
@@ -3039,7 +3244,7 @@ function simulateDoubleTurn(
         continue;
       }
       const eMon = next.enemyParty[eIdx];
-      if (!eMon || eMon.hp <= 0) {
+      if (!eMon || eMon.hp <= 0 || flinchedMons.has(eMon)) {
         continue;
       }
       if (powderedEnemies.has(eMon) && actor.move.type === PokemonType.FIRE && turnWeather !== WeatherType.HEAVY_RAIN) {
@@ -3053,8 +3258,17 @@ function simulateDoubleTurn(
       }
       const allyIdx = next.eSlots[actor.slot === 0 ? 1 : 0];
       const ally = allyIdx >= 0 ? next.enemyParty[allyIdx] : null;
-      const pOpps = next.pSlots.map(i => (i >= 0 ? next.playerParty[i] : null)).filter((m): m is SimMon => Boolean(m));
-      const primary = next.pSlots[actor.targetSlot] >= 0 ? next.playerParty[next.pSlots[actor.targetSlot]] : null;
+      const pOpps = next.pSlots
+        .map(i => (i >= 0 ? next.playerParty[i] : null))
+        .filter((m): m is SimMon => Boolean(m && !protectedMons.has(m)));
+      const rawPrimary = next.pSlots[actor.targetSlot] >= 0 ? next.playerParty[next.pSlots[actor.targetSlot]] : null;
+      if (rawPrimary && protectedMons.has(rawPrimary) && !DOUBLE_ENEMY_AOE_MOVES.has(actor.move.lowerName)) {
+        if (actor.move.pp > 0) {
+          actor.move.pp--;
+        }
+        continue;
+      }
+      const primary = rawPrimary && !protectedMons.has(rawPrimary) ? rawPrimary : null;
       applyDoubleMove(eMon, actor.move, primary, pOpps, ally, next.weather, next.terrain, true);
       applyMoveWeatherTerrain(actor.move, next);
     }
