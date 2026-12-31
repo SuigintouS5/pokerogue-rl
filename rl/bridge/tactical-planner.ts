@@ -790,7 +790,17 @@ export function planOptimalAction(
               top_actions: [{ action: ACTION_RANGES.BALL_T0_START + 4, prob: 1, label: "Ném Master Ball [BOSS]" }],
             };
           }
-          if (catchEval.shouldCatch && (targetHpRatio <= 0.35 || catchEval.score >= 115) && !isBoss) {
+          const pHpRatio = Math.max(0, actingMon.hp) / Math.max(1, actingMon.getMaxHp?.() ?? 1);
+          const battleTurn: number = (battle as any)?.turn ?? 1;
+          // Guard against Poké Ball suicide loops (e.g. throwing 12 Great Balls at a full-HP Shiny until our Carry dies!):
+          // Never throw a non-Master Ball below 45% HP, and cap full-HP throws to Turn <= 3 (weaken/KO after 3 misses).
+          const safeToThrowBall = pHpRatio >= 0.45 && (targetHpRatio <= 0.35 ? battleTurn <= 5 : battleTurn <= 3);
+          if (
+            catchEval.shouldCatch
+            && safeToThrowBall
+            && (targetHpRatio <= 0.35 || catchEval.score >= 115)
+            && !isBoss
+          ) {
             for (let b = 3; b >= 0; b--) {
               if ((counts[POKEBALL_TIERS[b]] ?? 0) > 0) {
                 return {

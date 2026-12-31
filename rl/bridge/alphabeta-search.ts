@@ -1758,9 +1758,21 @@ function getOrderedPlayerActions(
         tag = ` [~${Math.min(100, Math.round(ratio * 100))}%${accTag}]`;
       }
     } else if (HEAL_MOVES.has(mv.lowerName)) {
-      // Never spam Recover/Shore Up/Roost above 65% HP when a damaging move exists (prevents Horizon-Effect heal stalling!)
-      if (pMon.hp / pMon.maxHp >= 0.65 && hasDamagingOption) {
-        continue;
+      // Never spam Recover/Shore Up/Roost above 65% HP OR when enemy out-damages the +50% heal (>=48% Max HP/turn)!
+      if (hasDamagingOption) {
+        if (pMon.hp / pMon.maxHp >= 0.65) {
+          continue;
+        }
+        let maxEnemyDmgRatio = 0;
+        for (const emv of eMon.moves) {
+          if (emv.pp > 0 && emv.power > 0) {
+            const d = calcDamage(eMon, emv, pMon, state.weather, state.terrain, false, false, false, true);
+            maxEnemyDmgRatio = Math.max(maxEnemyDmgRatio, d / Math.max(1, pMon.maxHp));
+          }
+        }
+        if (maxEnemyDmgRatio >= 0.48) {
+          continue;
+        }
       }
       hint = pMon.hp / pMon.maxHp < 0.5 ? 90 : -30;
     } else if (USEFUL_STATUS_MOVES.has(mv.lowerName)) {
