@@ -676,20 +676,35 @@ export function scoreMoveForLearnset(mon: PlayerPokemon, move: any, existingMove
       ? atk / Math.max(1, (atk + spatk) / 2)
       : spatk / Math.max(1, (atk + spatk) / 2);
 
-  let effectivePower = move.power ?? 0;
-  // Recharge/2-turn moves (Hyper Beam, Giga Impact, Solar Beam) halve DPS and give Trainers a free KO turn!
-  if (RECHARGE_OR_CHARGE_MOVES.has(name)) {
-    effectivePower *= 0.55;
-  }
-  // Lock-in + confusion moves (Outrage, Thrash) trap you against Fairy/Steel switch-ins!
-  if (LOCK_IN_MOVES.has(name)) {
-    effectivePower *= 0.72;
-  }
-  // Heavy -2 SpAtk drop moves (Fleur Cannon, Leaf Storm, Overheat, Draco Meteor) hurt multi-mon Trainer sweeps
-  // and have low PP (5 PP) -> keep 95 BP 100%-acc Moonblast (15 PP) over Fleur Cannon (130 * 0.72 * 0.90 = 84.2)!
-  if (HEAVY_SELF_DROP_MOVES.has(name)) {
-    effectivePower *= 0.72;
-  }
+  const getMoveEffPower = (mv: any): number => {
+    const mn = String(mv?.name ?? "").toLowerCase();
+    let p = mv?.power ?? 0;
+    // Recharge/2-turn moves (Hyper Beam, Giga Impact, Solar Beam) halve DPS and give Trainers a free KO turn!
+    if (RECHARGE_OR_CHARGE_MOVES.has(mn)) {
+      p *= 0.55;
+    }
+    // Lock-in + confusion moves (Outrage, Thrash) trap you against Fairy/Steel switch-ins!
+    if (LOCK_IN_MOVES.has(mn)) {
+      p *= 0.72;
+    }
+    // Heavy -2 SpAtk drop moves (Fleur Cannon, Leaf Storm, Overheat, Draco Meteor) hurt multi-mon Trainer sweeps
+    // and have low PP (5 PP) -> keep 95 BP 100%-acc Moonblast (15 PP) over Fleur Cannon (130 * 0.72 * 0.90 = 84.2)!
+    if (HEAVY_SELF_DROP_MOVES.has(mn)) {
+      p *= 0.72;
+    }
+    return p;
+  };
+  const getMoveEffRating = (mv: any): number => {
+    const mvAcc = mv?.accuracy > 0 ? Math.min(1, mv.accuracy / 100) : 1.0;
+    const mvStatFit =
+      mv?.category === MoveCategory.PHYSICAL
+        ? atk / Math.max(1, (atk + spatk) / 2)
+        : spatk / Math.max(1, (atk + spatk) / 2);
+    return getMoveEffPower(mv) * mvAcc * Math.max(0.45, Math.min(1.35, mvStatFit));
+  };
+
+  const effectivePower = getMoveEffPower(move);
+  const myEffRating = getMoveEffRating(move);
 
   const priorityBonus = (move.priority ?? 0) > 0 ? 18 : 0;
   const bossDotBonus = DAMAGING_BOSS_DOT_MOVES.has(name) ? 60 : 0;
@@ -727,17 +742,18 @@ export function scoreMoveForLearnset(mon: PlayerPokemon, move: any, existingMove
   }
 
   // Strongly discourage stacking 2+ damaging moves of the exact same type (e.g. 3 Dragon moves on Eternatus!)
-  // Exceptions: Priority finishers (Extreme Speed/Ice Shard) or Boss DoT moves (Sappy Seed/Salt Cure)
+  // Compare EFFECTIVE rating (effectivePower * acc * statFit), NOT raw power, so Fleur Cannon/Solar Beam/Hyper Beam
+  // never penalize & overwrite clean 100%-acc moves like Moonblast/Energy Ball/Boomburst!
   let sameTypeBetterOrEqualCount = 0;
   for (const em of existingMoves) {
-    if (
-      em
-      && em !== move
-      && em.category !== MoveCategory.STATUS
-      && em.type === move.type
-      && (em.power ?? 0) >= (move.power ?? 0)
-    ) {
-      sameTypeBetterOrEqualCount++;
+    if (em && em !== move && em.category !== MoveCategory.STATUS && em.type === move.type) {
+      const emRating = getMoveEffRating(em);
+      if (
+        emRating > myEffRating + 0.01
+        || (Math.abs(emRating - myEffRating) <= 0.01 && (em.id ?? 0) > (move.id ?? 0))
+      ) {
+        sameTypeBetterOrEqualCount++;
+      }
     }
   }
   const isPriorityOrDot = (move.priority ?? 0) > 0 || DAMAGING_BOSS_DOT_MOVES.has(name);
