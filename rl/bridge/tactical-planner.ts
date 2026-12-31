@@ -685,35 +685,38 @@ export function scoreMoveForLearnset(mon: PlayerPokemon, move: any, existingMove
   const bossDotBonus = DAMAGING_BOSS_DOT_MOVES.has(name) ? 60 : 0;
   const utilityBonus = UTILITY_DAMAGING_MOVES.has(name) ? 20 : 0;
 
-  // General 18-Type Anti-Wall Coverage Bonus (works for ANY Pokemon, not just Steel/Fairy!):
-  // Find every defensive type that resists (<=0.5x) or is immune (0x) to ALL of this Pokemon's STABs / other moves,
-  // and reward candidate moves that break through those walls!
+  // General 18-Type Anti-Wall Coverage Bonus (measured strictly against this mon's STAB types so competing coverage moves
+  // don't mask each other! E.g. Psychic Carry: Fairy/Moonblast breaks Dark 0x immunity WITH 2x SE + hits Rayquaza 2x SE!)
   let antiWallBonus = 0;
-  if (effectivePower >= 60) {
-    const existingAttackTypes = new Set<PokemonType>(monTypes);
-    for (const em of existingMoves) {
-      if (em && em !== move && em.category !== MoveCategory.STATUS && (em.power ?? 0) >= 50) {
-        existingAttackTypes.add(em.type as PokemonType);
+  if (effectivePower >= 60 && monTypes.length > 0 && !monTypes.includes(move.type)) {
+    let seWallBreaks = 0;
+    let seImmunityBreaks = 0;
+    let neutralImmunityBreaks = 0;
+    for (let def = 0; def < NUM_REGULAR_TYPES; def++) {
+      const defType = def as PokemonType;
+      let bestStabMult = 0;
+      for (const stabType of monTypes) {
+        bestStabMult = Math.max(bestStabMult, getTypeDamageMultiplier(stabType, defType));
+      }
+      const candMult = getTypeDamageMultiplier(move.type, defType);
+      if (bestStabMult === 0 && candMult >= 2) {
+        seImmunityBreaks++;
+      } else if (bestStabMult === 0 && candMult >= 1) {
+        neutralImmunityBreaks++;
+      } else if (bestStabMult <= 0.5 && candMult >= 2) {
+        seWallBreaks++;
       }
     }
-    if (existingAttackTypes.size > 0) {
-      let seWallBreaks = 0;
-      let immunityBreaks = 0;
-      for (let def = 0; def < NUM_REGULAR_TYPES; def++) {
-        const defType = def as PokemonType;
-        let bestExistingMult = 0;
-        for (const atkType of existingAttackTypes) {
-          bestExistingMult = Math.max(bestExistingMult, getTypeDamageMultiplier(atkType, defType));
-        }
-        const candMult = getTypeDamageMultiplier(move.type, defType);
-        if (bestExistingMult === 0 && candMult >= 1) {
-          immunityBreaks++;
-        } else if (bestExistingMult <= 0.5 && candMult >= 2) {
-          seWallBreaks++;
-        }
-      }
-      antiWallBonus = Math.min(34, seWallBreaks * 14 + immunityBreaks * 18);
-    }
+    // Bonus for hitting Endgame Boss types (W195 Mega Rayquaza = Dragon/Flying, W200 Eternatus = Poison/Dragon) super-effectively!
+    const hitsRayquazaSe =
+      getTypeDamageMultiplier(move.type, PokemonType.DRAGON) * getTypeDamageMultiplier(move.type, PokemonType.FLYING)
+      >= 2;
+    const hitsEternatusSe =
+      getTypeDamageMultiplier(move.type, PokemonType.POISON) * getTypeDamageMultiplier(move.type, PokemonType.DRAGON)
+      >= 2;
+    const bossCoverageBonus = (hitsRayquazaSe ? 8 : 0) + (hitsEternatusSe ? 6 : 0);
+    antiWallBonus =
+      Math.min(36, seImmunityBreaks * 24 + neutralImmunityBreaks * 10 + seWallBreaks * 12) + bossCoverageBonus;
   }
 
   // Strongly discourage stacking 2+ damaging moves of the exact same type (e.g. 3 Dragon moves on Eternatus!)
