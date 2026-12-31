@@ -1259,11 +1259,14 @@ export function planOptimalAction(
 
     if (mon && newMove) {
       const existingMoves = (mon.getMoveset?.() ?? []).map(pm => pm?.getMove?.());
+      // Include `newMove` when scoring existing moves so a strict same-type upgrade (e.g. Psychic > Mist Ball)
+      // properly penalizes the weaker duplicate instead of overwriting vital coverage like Fusion Flare!
+      const all5Moves = [...existingMoves, newMove];
       const newScore = scoreMoveForLearnset(mon, newMove, existingMoves);
       let worstIdx = -1;
       let worstScore = Number.POSITIVE_INFINITY;
       for (let i = 0; i < Math.min(4, existingMoves.length); i++) {
-        const s = scoreMoveForLearnset(mon, existingMoves[i], existingMoves);
+        const s = scoreMoveForLearnset(mon, existingMoves[i], all5Moves);
         if (s < worstScore) {
           worstScore = s;
           worstIdx = i;

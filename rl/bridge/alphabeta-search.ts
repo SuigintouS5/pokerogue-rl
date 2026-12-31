@@ -510,7 +510,15 @@ function calcDamage(
     return 0;
   }
   const rawEff = typeEff(move.type, defender.types);
-  const eff = abilityTypeMultiplier(move.type, defender, rawEff);
+  let eff = abilityTypeMultiplier(move.type, defender, rawEff);
+  // Delta Stream (STRONG_WINDS — Wave 195 Mega Rayquaza!): removes Flying-type weaknesses (Ice/Electric/Rock)!
+  if (
+    weather === WeatherType.STRONG_WINDS
+    && defender.types.includes(PokemonType.FLYING)
+    && getTypeDamageMultiplier(move.type, PokemonType.FLYING) > 1
+  ) {
+    eff /= 2;
+  }
   if (eff <= 0) {
     return 0;
   }
@@ -895,7 +903,7 @@ function snapshotMon(scene: BattleScene, mon: Pokemon, partyIndex: number, check
       stagesRaw?.[Stat.SPD] ?? 0,
     ],
     status: mon.status?.effect ?? StatusEffect.NONE,
-    seeded: false,
+    seeded: Boolean((mon as any).getTag?.(BattlerTagType.SEEDED)),
     leftoversStacks,
     shellBellStacks,
     multiLensStacks,
@@ -1627,6 +1635,10 @@ function getOrderedPlayerActions(
         if (!hasSpecMove || pMon.stats[Stat.ATK] > pMon.stats[Stat.SPATK] * 1.2 || pMon.stages[Stat.SPATK] >= 2) {
           continue;
         }
+      }
+      // Never waste a turn re-casting Leech Seed on a target that is already seeded!
+      if (mv.lowerName === "leech seed" && eMon.seeded && hasDamagingOption) {
+        continue;
       }
       // Only consider setup/DoT/sleep when enemy is not already almost dead
       if (eMon.hp / eMon.maxHp < 0.35 && hasDamagingOption) {
