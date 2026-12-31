@@ -1188,6 +1188,18 @@ function applyMoveEffect(
         attacker.stages[Stat.SPD] = clampStage(attacker.stages[Stat.SPD] + 1 * statSign);
       } else if (SELF_SPATK_DROP2_MOVES.has(n)) {
         attacker.stages[Stat.SPATK] = clampStage(attacker.stages[Stat.SPATK] - 2 * statSign);
+      } else if (n === "make it rain") {
+        attacker.stages[Stat.SPATK] = clampStage(attacker.stages[Stat.SPATK] - 1 * statSign);
+      } else if (n === "v-create") {
+        attacker.stages[Stat.DEF] = clampStage(attacker.stages[Stat.DEF] - 1 * statSign);
+        attacker.stages[Stat.SPDEF] = clampStage(attacker.stages[Stat.SPDEF] - 1 * statSign);
+        attacker.stages[Stat.SPD] = clampStage(attacker.stages[Stat.SPD] - 1 * statSign);
+      } else if (n === "hammer arm" || n === "ice hammer") {
+        attacker.stages[Stat.SPD] = clampStage(attacker.stages[Stat.SPD] - 1 * statSign);
+      } else if (n === "spin out") {
+        attacker.stages[Stat.SPD] = clampStage(attacker.stages[Stat.SPD] - 2 * statSign);
+      } else if (n === "clanging scales") {
+        attacker.stages[Stat.DEF] = clampStage(attacker.stages[Stat.DEF] - 1 * statSign);
       } else if (SELF_DEF_DROP_MOVES.has(n)) {
         attacker.stages[Stat.DEF] = clampStage(attacker.stages[Stat.DEF] - 1 * statSign);
         attacker.stages[Stat.SPDEF] = clampStage(attacker.stages[Stat.SPDEF] - 1 * statSign);
@@ -2605,6 +2617,18 @@ function applyDoubleMove(
           ally.reviverSeed = false;
           ally.hp = ally.maxHp * 0.5;
         }
+      }
+    }
+    // Apply self-stat drops for spread moves in Double Battles (Make It Rain, Clanging Scales, etc.)
+    if (attacker.hp > 0) {
+      const statSign = hasAbility(attacker, "contrary") ? -1 : 1;
+      const n = move.lowerName;
+      if (n === "make it rain") {
+        attacker.stages[Stat.SPATK] = clampStage(attacker.stages[Stat.SPATK] - 1 * statSign);
+      } else if (n === "clanging scales") {
+        attacker.stages[Stat.DEF] = clampStage(attacker.stages[Stat.DEF] - 1 * statSign);
+      } else if (SELF_SPATK_DROP2_MOVES.has(n)) {
+        attacker.stages[Stat.SPATK] = clampStage(attacker.stages[Stat.SPATK] - 2 * statSign);
       }
     }
     return;
