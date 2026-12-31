@@ -454,9 +454,10 @@ function scoreRewardItem(
     return -999;
   }
 
-  // Check BOTH localized name AND language-independent id/localeKey so it works in English & Vietnamese!
+  // Check localized name + language-independent id / localeKey / key / constructor name so it works in English & Vietnamese!
   const typeIdLower = String(type.id ?? "").toLowerCase();
-  const text = `${String(type.name ?? "")} ${typeIdLower} ${String(type.localeKey ?? "")}`.toLowerCase();
+  const text =
+    `${String(type.name ?? "")} ${typeIdLower} ${String(type.localeKey ?? "")} ${String(type.key ?? "")} ${String(type.constructor?.name ?? "")}`.toLowerCase();
   const tier: number = typeof type.tier === "number" ? type.tier : 0;
   const pokeballType: PokeballType | undefined = type.pokeballType;
   const isVoucher = type.voucherType !== undefined || text.includes("voucher");
@@ -478,7 +479,7 @@ function scoreRewardItem(
   } else if (pokeballType === PokeballType.ULTRA_BALL || text.includes("ultra_ball") || text.includes("ultra ball")) {
     score += hasEnoughBalls ? -30 : totalBalls < 8 ? 14 : 0;
   } else if (pokeballType === PokeballType.GREAT_BALL || pokeballType === PokeballType.POKEBALL) {
-    score += hasEnoughBalls ? -20 : totalBalls < 5 ? 12 : 0;
+    score += hasEnoughBalls ? -25 : totalBalls < 5 ? 4 : -5;
   }
 
   // Never pick DNA Splicer blindly: random fusion destroys Mega Evolution, Passive Ability, and optimal Carry movesets!
@@ -625,18 +626,21 @@ function scoreRewardItem(
   // Vitamins & permanent held damage/stat items (stacking Type Boosters & Vitamins carries Wave 100-200!)
   if (
     text.includes("base_stat_booster")
+    || text.includes("basestatboostermodifiertype")
     || text.includes("attack_type_booster")
+    || text.includes("attacktypeboostermodifiertype")
     || text.includes("protein")
     || text.includes("calcium")
     || text.includes("carbos")
     || text.includes("iron")
     || text.includes("zinc")
+    || text.includes("hp_up")
     || text.includes("hp up")
     || text.includes("scope_lens")
     || text.includes("wide_lens")
     || text.includes("quick_claw")
   ) {
-    score += 32;
+    score += 38;
   }
 
   // Situational healing / revive (strongly prioritize survival when Carry or team is low HP, especially before Rival/Boss!)
