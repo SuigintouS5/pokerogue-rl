@@ -1,12 +1,15 @@
 ﻿import type { BattleScene } from "#app/battle-scene";
 import { speciesDataRegistry } from "#app/global-species-data-registry";
+import { allMoves } from "#data/data-lists";
 import { SpeciesFormChangeItemTrigger } from "#data/form-change-triggers";
+import { getNatureStatMultiplier } from "#data/nature";
 import { getTypeDamageMultiplier } from "#data/type";
 import { FormChangeItem } from "#enums/form-change-item";
 import { MoveCategory } from "#enums/move-category";
 import { PokeballType } from "#enums/pokeball";
 import { PokemonType } from "#enums/pokemon-type";
 import { Stat } from "#enums/stat";
+import { StatusEffect } from "#enums/status-effect";
 import { UiMode } from "#enums/ui-mode";
 import type { PlayerPokemon } from "#field/pokemon";
 import { getPlayerShopModifierTypeOptionsForWave, type ModifierTypeOption } from "#modifiers/modifier-type";
@@ -35,6 +38,10 @@ export interface SmartShopDecision {
   shopIndex?: number;
   /** Language-independent item id/key for targeted held-item assignment in UiMode.PARTY (e.g. "mystical_rock") */
   itemId?: string;
+  /** Optional PermanentStat for stat-matched Vitamin assignment in UiMode.PARTY */
+  vitaminStat?: Stat;
+  /** Optional PokemonType for type-matched AttackTypeBooster assignment in UiMode.PARTY */
+  boostMoveType?: PokemonType;
 }
 
 const WEATHER_TERRAIN_SETTER_ABILITIES = new Set([
@@ -94,6 +101,58 @@ function findPrimaryCarryIndex(party: PlayerPokemon[]): number {
 }
 
 let lastSelectedRewardItemId = "";
+let lastSelectedRewardStat: Stat | undefined;
+let lastSelectedRewardMoveType: PokemonType | undefined;
+
+const STATUS_ORB_SYNERGY_ABILITIES = new Set([
+  "guts",
+  "poison heal",
+  "toxic boost",
+  "flare boost",
+  "quick feet",
+  "marvel scale",
+  "magic guard",
+]);
+
+function hasStatusOrbSynergy(mon: PlayerPokemon | undefined): boolean {
+  if (!mon) {
+    return false;
+  }
+  const ab1 = String(mon.getAbility?.()?.name ?? "").toLowerCase();
+  const ab2 = (mon as any)?.hasPassive?.() ? String((mon as any)?.getPassiveAbility?.()?.name ?? "").toLowerCase() : "";
+  return STATUS_ORB_SYNERGY_ABILITIES.has(ab1) || STATUS_ORB_SYNERGY_ABILITIES.has(ab2);
+}
+
+function monHasDamagingMoveOfType(mon: PlayerPokemon | undefined, moveType: PokemonType): boolean {
+  if (!mon) {
+    return false;
+  }
+  return (mon.getMoveset?.() ?? []).some(pm => {
+    const mv = pm?.getMove?.();
+    return mv && mv.category !== MoveCategory.STATUS && (mv.power ?? 0) > 0 && mv.type === moveType;
+  });
+}
+
+/**
+ * Evaluate how well a Nature (from a Mint or Carry's own Nature for Soul Dew) fits `carry`:
+ * +1 = good (boosts primary Atk/SpAtk or Speed without lowering the other), 0 = neutral/mixed, -1 = harmful!
+ */
+function evaluateNatureForCarry(nature: number | undefined, carry: PlayerPokemon | undefined): -1 | 0 | 1 {
+  if (nature === undefined || !carry) {
+    return 0;
+  }
+  const isPhys = isPhysicalCarryBuild(carry);
+  const mainStat = isPhys ? Stat.ATK : Stat.SPATK;
+  const mainMult = getNatureStatMultiplier(nature as any, mainStat);
+  const spdMult = getNatureStatMultiplier(nature as any, Stat.SPD);
+  if (mainMult < 1 || spdMult < 1) {
+    return -1;
+  }
+  if (mainMult > 1 || spdMult > 1) {
+    return 1;
+  }
+  return 0;
+}
 
 const PHYSICAL_DUAL_MEGA_STONES = new Set<FormChangeItem>([
   FormChangeItem.MEWTWONITE_X,
@@ -161,6 +220,8 @@ function isPhysicalCarryBuild(mon: PlayerPokemon | undefined): boolean {
  */
 export function executeSmartShopDecision(scene: BattleScene, decision: SmartShopDecision): void {
   lastSelectedRewardItemId = (decision.itemId ?? "").toLowerCase();
+  lastSelectedRewardStat = decision.vitaminStat;
+  lastSelectedRewardMoveType = decision.boostMoveType;
   if (decision.shopIndex !== undefined) {
     const handler = scene.ui?.handlers?.[UiMode.MODIFIER_SELECT] as any;
     const callback: ((rowCursor: number, cursor: number) => boolean) | undefined =
@@ -340,11 +401,27 @@ export function pickBestPartyTargetForItem(
       // Heal most injured mon, with strong priority for keeping true Hyper-Carry healthy
       score = (1 - hpRatio) * 100 + (isCarry ? 35 : 0) + bst * 0.05 - idx * 2;
     } else {
-      // Power-up / Held Item / Rare Candy / Vitamin / TM -> funnel straight onto true Hyper-Carry,
-      // EXCEPT Mystical Rock which ONLY extends weather/terrain caused by its actual holder!
+      // Power-up / Held Item / Rare Candy / Vitamin / Type Booster / TM -> funnel onto true Hyper-Carry,
+      // EXCEPT items with specific holder synergy (Mystical Rock, Status Orbs, Type Boosters, Atk/SpAtk Vitamins)!
       const isMysticalRock = lastSelectedRewardItemId.includes("mystical_rock");
-      const weatherSetterBonus = isMysticalRock && hasWeatherOrTerrainSetter(mon) ? 450 : 0;
-      score = (isCarry ? 180 : 0) + lvl * 1.2 + bst * 0.2 - idx * 8 + weatherSetterBonus;
+      const isStatusOrb =
+        lastSelectedRewardItemId.includes("toxic_orb") || lastSelectedRewardItemId.includes("flame_orb");
+      let synergyBonus = 0;
+      if (isMysticalRock && hasWeatherOrTerrainSetter(mon)) {
+        synergyBonus += 450;
+      }
+      if (isStatusOrb && hasStatusOrbSynergy(mon)) {
+        synergyBonus += 500;
+      }
+      if (lastSelectedRewardMoveType !== undefined) {
+        synergyBonus += monHasDamagingMoveOfType(mon, lastSelectedRewardMoveType) ? 320 : -220;
+      }
+      if (lastSelectedRewardStat === Stat.ATK) {
+        synergyBonus += isPhysicalCarryBuild(mon) ? 260 : -180;
+      } else if (lastSelectedRewardStat === Stat.SPATK) {
+        synergyBonus += isPhysicalCarryBuild(mon) ? -180 : 260;
+      }
+      score = (isCarry ? 180 : 0) + lvl * 1.2 + bst * 0.2 - idx * 8 + synergyBonus;
     }
     if (score > bestScore) {
       bestScore = score;
@@ -380,8 +457,10 @@ export function pickBestMoveIndexForModifier(
     const ppUsed = pm.ppUsed ?? 0;
     const isDamaging = Boolean(mv && mv.category !== MoveCategory.STATUS && (mv.power ?? 0) > 0);
     const power = mv?.power ?? 0;
-    // Prioritize low-PP high-power nukes (5 PP -> +150, 10 PP -> +100, 15 PP -> +50), plus missing PP for Ethers
-    const score = (isDamaging ? 100 + power * 0.5 : 10) + Math.max(0, 20 - maxPp) * 10 + ppUsed * 8;
+    const isEmptyDamaging = isDamaging && ppUsed >= maxPp;
+    // Prioritize empty 0-PP damaging moves (+120 for Ether), then low-PP high-power nukes (5 PP -> +150, 10 PP -> +100)
+    const score =
+      (isDamaging ? 100 + power * 0.5 : 10) + (isEmptyDamaging ? 120 : 0) + Math.max(0, 20 - maxPp) * 10 + ppUsed * 8;
     if (score > bestScore) {
       bestScore = score;
       bestIdx = m;
@@ -422,7 +501,7 @@ export function pickBestBiomeOptionIndex(scene: BattleScene, options: Array<{ la
     return 0;
   }
   const party = scene.getPlayerParty?.() ?? [];
-  const carry = party.find(p => p && !p.isFainted()) ?? party[0];
+  const carry = party[findPrimaryCarryIndex(party)] ?? party.find(p => p && !p.isFainted()) ?? party[0];
   if (!carry) {
     return 0;
   }
@@ -478,7 +557,14 @@ export function pickBestBiomeOptionIndex(scene: BattleScene, options: Array<{ la
 function getCarryPpNeed(
   aliveMons: PlayerPokemon[],
   wave = 1,
-): { needed: boolean; multiMoveLow: boolean; hasEmptyEmergency: boolean; preBossTopUp: boolean } {
+): {
+  needed: boolean;
+  multiMoveLow: boolean;
+  hasEmptyEmergency: boolean;
+  preBossTopUp: boolean;
+  maxMissingSingleMove: number;
+  movesMissingPp: number;
+} {
   const isEndgamePreBoss = wave === 194 || wave === 199;
   const isPreBossTopUpWave =
     isEndgamePreBoss || wave === 113 || wave === 114 || wave === 163 || wave === 164 || (wave >= 181 && wave <= 189);
@@ -490,6 +576,8 @@ function getCarryPpNeed(
   let maxLowMovesOnOneMon = 0;
   let hasEmptyEmergency = false;
   let preBossTopUp = false;
+  let maxMissingSingleMove = 0;
+  let movesMissingPp = 0;
 
   for (let rank = 0; rank < sorted.length; rank++) {
     const mon = sorted[rank];
@@ -497,6 +585,8 @@ function getCarryPpNeed(
     let lowMoves = 0;
     let emptyMoves = 0;
     let totalDamaging = 0;
+    let monMaxMiss = 0;
+    let monMissCount = 0;
 
     for (const pm of mon.getMoveset?.() ?? []) {
       const mv = pm?.getMove?.();
@@ -505,7 +595,14 @@ function getCarryPpNeed(
       }
       totalDamaging++;
       const maxPp = Math.max(1, pm.getMovePp?.() ?? mv.pp ?? 1);
-      const curPp = Math.max(0, maxPp - (pm.ppUsed ?? 0));
+      const used = Math.max(0, pm.ppUsed ?? 0);
+      const curPp = Math.max(0, maxPp - used);
+      if (used > 0) {
+        monMissCount++;
+        if (used > monMaxMiss) {
+          monMaxMiss = used;
+        }
+      }
       if (curPp === 0) {
         emptyMoves++;
         lowMoves++;
@@ -515,6 +612,11 @@ function getCarryPpNeed(
       if (isPreBossTopUpWave && rank === 0 && curPp / maxPp < 0.65) {
         preBossTopUp = true;
       }
+    }
+
+    if (rank === 0) {
+      maxMissingSingleMove = monMaxMiss;
+      movesMissingPp = monMissCount;
     }
 
     // Trigger PP refill if:
@@ -530,10 +632,29 @@ function getCarryPpNeed(
       }
     }
   }
-  return { needed, multiMoveLow: maxLowMovesOnOneMon >= 2, hasEmptyEmergency, preBossTopUp };
+  return {
+    needed,
+    multiMoveLow: maxLowMovesOnOneMon >= 2,
+    hasEmptyEmergency,
+    preBossTopUp,
+    maxMissingSingleMove,
+    movesMissingPp,
+  };
 }
 
-function isCombatXItem(text: string): boolean {
+function isCombatXItem(text: string, type?: any): boolean {
+  if (
+    typeof type?.stat === "number"
+    && (text.includes("tempstatstagebooster") || text.includes("temp_stat_stage_booster"))
+  ) {
+    return (
+      type.stat === Stat.ATK
+      || type.stat === Stat.DEF
+      || type.stat === Stat.SPATK
+      || type.stat === Stat.SPDEF
+      || type.stat === Stat.SPD
+    );
+  }
   return (
     text.includes("x_attack")
     || text.includes("x attack")
@@ -553,14 +674,15 @@ function isCombatXItem(text: string): boolean {
  * Returns true if the X-Item matches our Carry's offensive stat (never buy/pick X Attack for Special Latias,
  * or X Sp. Atk for a Physical Carry!). Speed / Defense / Sp. Def match everyone.
  */
-function isXItemMatchingCarry(text: string, carry: PlayerPokemon | undefined): boolean {
+function isXItemMatchingCarry(text: string, carry: PlayerPokemon | undefined, type?: any): boolean {
   if (!carry) {
     return true;
   }
   const atk = carry.stats?.[Stat.ATK] ?? 10;
   const spatk = carry.stats?.[Stat.SPATK] ?? 10;
-  const isXAtk = (text.includes("x_attack") || text.includes("x attack")) && !text.includes("sp");
-  const isXSpAtk = text.includes("x_sp_atk") || text.includes("x sp. atk");
+  const isXAtk =
+    type?.stat === Stat.ATK || ((text.includes("x_attack") || text.includes("x attack")) && !text.includes("sp"));
+  const isXSpAtk = type?.stat === Stat.SPATK || text.includes("x_sp_atk") || text.includes("x sp. atk");
   if (isXAtk && spatk > atk * 1.15) {
     return false;
   }
@@ -624,6 +746,46 @@ function scoreRewardItem(
     return -180;
   }
 
+  // Toxic Orb / Flame Orb: lethal suicide trap on non-synergy Carries! Only pick if a teammate has Guts/Poison Heal/Magic Guard/etc.
+  if (
+    text.includes("toxic_orb")
+    || text.includes("toxic orb")
+    || text.includes("flame_orb")
+    || text.includes("flame orb")
+  ) {
+    const anySynergy = party.some(p => p && !p.isFainted() && hasStatusOrbSynergy(p));
+    return anySynergy ? score + 45 : -150;
+  }
+
+  // Mini Black Hole (Master Tier): #1 strongest item in Classic (steals 1 item from Eternamax/Bosses every turn!)
+  if (text.includes("mini_black_hole") || text.includes("mini black hole")) {
+    score += 120;
+  }
+
+  // IV Scanner has 0% combat value in planner/headless runs -> never beat Vitamins/Type Boosters/Rare Candies!
+  if (text.includes("iv_scanner") || text.includes("iv scanner")) {
+    score -= 35;
+  }
+
+  // Mints (PokemonNatureChangeModifierType): S-tier (+55) when boosting Carry's main Atk/SpAtk or Speed,
+  // strictly rejected (-80) when lowering Carry's main Atk/SpAtk or Speed!
+  if (typeof type.nature === "number" && text.includes("naturechange")) {
+    const fit = evaluateNatureForCarry(type.nature, carry);
+    score += fit > 0 ? 55 : fit < 0 ? -80 : -15;
+  }
+
+  // Tera Shards (TerastallizeModifierType): only reward STAB Tera or defensive Fairy/Steel Tera; penalize off-type Tera!
+  if (typeof type.teraType === "number" && text.includes("terastallize")) {
+    const tt = type.teraType as PokemonType;
+    const isGoodTera = monHasDamagingMoveOfType(carry, tt) || tt === PokemonType.FAIRY || tt === PokemonType.STEEL;
+    score += isGoodTera ? 30 : -30;
+  }
+
+  // Evolution Items (EvolutionItemModifierType: Thunder Stone, Moon Stone, Ice Stone, Linking Cord...)
+  if (type.evolutionItem !== undefined) {
+    score += 65;
+  }
+
   // Mega Evolution / Primal Orbs / Gigantamax / Form Change Items (huge Wave 100-200 power spikes!)
   // Note: Mega Stones & Primal Orbs are FormChangeItemModifierType (`type.formChangeItem`, constructor "FormChangeItemModifierType")!
   const fcItem: FormChangeItem | undefined =
@@ -671,27 +833,18 @@ function scoreRewardItem(
     score += 65;
   }
 
-  // S-tier permanent progression / carry multipliers (validated across 21/23 human Wave 200 Classic wins!)
+  // Soul Dew (Rogue Tier): amplifies Carry's Nature (+10% boosted stat, -10% lowered stat)!
+  // Good Nature -> +78 (153 total!), Neutral -> -10 (useless), Bad Nature -> -80 (actively nerfs Carry!).
+  if (text.includes("soul_dew") || text.includes("soul dew")) {
+    const fit = evaluateNatureForCarry((carry as any)?.nature, carry);
+    score += fit > 0 ? 78 : fit < 0 ? -80 : -10;
+  }
+
+  // Pure combat S-tier permanent multipliers (always valuable through Wave 200!)
   if (
-    text.includes("exp_charm")
-    || text.includes("exp. charm")
-    || text.includes("super_exp_charm")
-    || text.includes("super exp. charm")
-    || text.includes("exp_share")
-    || text.includes("exp. share")
-    || text.includes("exp_balance")
-    || text.includes("exp. all")
-    || text.includes("amulet_coin")
-    || text.includes("amulet coin")
-    || text.includes("golden_punch")
-    || text.includes("golden punch")
-    || text.includes("multi_lens")
+    text.includes("multi_lens")
     || text.includes("multi lens")
-    || text.includes("shiny_charm")
-    || text.includes("ability_charm")
     || text.includes("healing_charm")
-    || text.includes("catching_charm")
-    || text.includes("lock_capsule")
     || text.includes("berry_pouch")
     || text.includes("berry pouch")
     || text.includes("leftovers")
@@ -701,21 +854,81 @@ function scoreRewardItem(
     || text.includes("reviver seed")
     || text.includes("focus_band")
     || text.includes("kings_rock")
-    || text.includes("soul_dew")
-    || text.includes("lucky_egg")
-    || text.includes("golden_egg")
-    || text.includes("relic_gold")
-    || text.includes("big_nugget")
   ) {
     score += 58;
   }
 
-  // Map enables Smart Biome Routing (avoiding Carry-counter Biomes), Grip Claw steals Boss items/Berries!
+  // EXP / Progression items: S-tier (+58) before Wave 191, worthless (0) at Wave 191+ (already at Level Cap 200!)
+  if (
+    (text.includes("exp_charm")
+      || text.includes("exp. charm")
+      || text.includes("super_exp_charm")
+      || text.includes("super exp. charm")
+      || text.includes("exp_share")
+      || text.includes("exp. share")
+      || text.includes("exp_balance")
+      || text.includes("exp. all")
+      || text.includes("shiny_charm")
+      || text.includes("ability_charm")
+      || text.includes("catching_charm")
+      || text.includes("lock_capsule")
+      || text.includes("lucky_egg")
+      || text.includes("golden_egg"))
+    && wave < 191
+  ) {
+    score += 58;
+  }
+
+  // Economy items: S-tier (+58) before Wave 198, zero at W198-199 (only Eternatus remains!)
+  if (
+    (text.includes("amulet_coin")
+      || text.includes("amulet coin")
+      || text.includes("golden_punch")
+      || text.includes("golden punch")
+      || text.includes("relic_gold")
+      || text.includes("big_nugget"))
+    && wave < 198
+  ) {
+    score += 58;
+  }
+
+  // Species-specific stat boosters (Light Ball, Thick Club, Deep Sea Tooth, Leek...) -> huge 2x stat spikes!
+  if (
+    text.includes("species_stat_booster")
+    || text.includes("pokemonbasestattotalmodifiertype")
+    || text.includes("leek")
+  ) {
+    score += 65;
+  }
+
+  // Baton (passes setup boosts on switch) & Candy Jar (early level boost, useless after W160)
+  if (typeIdLower === "baton" || text.includes("baton ")) {
+    const carryHasSetup = (carry?.getMoveset?.() ?? []).some(pm => {
+      const n = String(pm?.getMove?.()?.name ?? "").toLowerCase();
+      return (
+        n === "calm mind"
+        || n === "take heart"
+        || n === "nasty plot"
+        || n === "quiver dance"
+        || n === "swords dance"
+        || n === "dragon dance"
+        || n === "bulk up"
+        || n === "shell smash"
+      );
+    });
+    score += carryHasSetup ? 45 : 10;
+  } else if (text.includes("candy_jar") || text.includes("candy jar")) {
+    score += wave >= 160 ? -20 : 20;
+  }
+
+  // Map enables Smart Biome Routing (useless at Wave 191+!), Grip Claw steals Boss items/Berries!
   if (typeIdLower === "map" || text.includes("biome_map")) {
-    score += 52;
+    if (wave < 191) {
+      score += 52;
+    }
   } else if (text.includes("grip_claw") || text.includes("grip claw")) {
     score += 42;
-  } else if (text.includes("soothe_bell") || text.includes("soothe bell")) {
+  } else if ((text.includes("soothe_bell") || text.includes("soothe bell")) && wave < 191) {
     score += 28;
   }
 
@@ -749,7 +962,7 @@ function scoreRewardItem(
     score += 42;
   }
 
-  // Stat-Matched Setup TM Bonus: if our Carry lacks a Setup move, strongly prioritize TMs like Calm Mind / Nasty Plot / Swords Dance / Dragon Dance!
+  // Stat-Matched Setup & Strong Offensive TM Scoring (penalize useless/filler Ultra TMs so they never beat Vitamins/Candies!)
   if (carry && (text.includes("tm_") || text.includes("tm ") || type.moveId !== undefined)) {
     const isSpecSetupTm =
       text.includes("calm_mind")
@@ -776,6 +989,7 @@ function scoreRewardItem(
         const n = String(pm?.getMove?.()?.name ?? "").toLowerCase();
         return (
           n === "calm mind"
+          || n === "take heart"
           || n === "nasty plot"
           || n === "quiver dance"
           || n === "swords dance"
@@ -787,6 +1001,29 @@ function scoreRewardItem(
       });
       if (matchesCarry && !carryAlreadyHasSetup) {
         score += 75;
+      } else {
+        score -= 20;
+      }
+    } else if (typeof type.moveId === "number") {
+      const mv = allMoves[type.moveId];
+      const carryIsPhys = isPhysicalCarryBuild(carry);
+      const catMatches =
+        (carryIsPhys && mv?.category === MoveCategory.PHYSICAL)
+        || (!carryIsPhys && mv?.category === MoveCategory.SPECIAL);
+      const power = mv?.power ?? 0;
+      const mn = String(mv?.name ?? "").toLowerCase();
+      const isTrap =
+        mn === "hyper beam"
+        || mn === "giga impact"
+        || mn === "solar beam"
+        || mn === "focus punch"
+        || mn === "explosion"
+        || mn === "self-destruct"
+        || mn === "last resort";
+      if (catMatches && power >= 80 && !isTrap) {
+        score += 20;
+      } else {
+        score -= 25;
       }
     }
   }
@@ -808,23 +1045,40 @@ function scoreRewardItem(
     }
   }
 
-  // Vitamins & permanent held damage/stat items (stacking Type Boosters & Vitamins carries Wave 100-200!)
-  if (
+  // Stat-matched Vitamins (BaseStatBoosterModifierType) & Type-matched Type Boosters (AttackTypeBoosterModifierType):
+  const isVitamin =
     text.includes("base_stat_booster")
     || text.includes("basestatboostermodifiertype")
-    || text.includes("attack_type_booster")
-    || text.includes("attacktypeboostermodifiertype")
     || text.includes("protein")
     || text.includes("calcium")
     || text.includes("carbos")
     || text.includes("iron")
     || text.includes("zinc")
     || text.includes("hp_up")
-    || text.includes("hp up")
-    || text.includes("scope_lens")
-    || text.includes("wide_lens")
-    || text.includes("quick_claw")
-  ) {
+    || text.includes("hp up");
+  const isTypeBooster = text.includes("attack_type_booster") || text.includes("attacktypeboostermodifiertype");
+
+  if (isVitamin) {
+    const vStat: Stat | undefined = typeof type.stat === "number" ? (type.stat as Stat) : undefined;
+    const carryIsPhys = isPhysicalCarryBuild(carry);
+    if ((vStat === Stat.ATK && !carryIsPhys) || (vStat === Stat.SPATK && carryIsPhys)) {
+      score += 14; // Wrong offensive Vitamin for Carry (routed to matching teammate)
+    } else {
+      score += 44; // Matches Carry's offensive stat or HP/Def/SpDef/Spd!
+    }
+  } else if (isTypeBooster) {
+    const mType: PokemonType | undefined =
+      typeof type.moveType === "number" ? (type.moveType as PokemonType) : undefined;
+    if (mType === undefined) {
+      score += 38;
+    } else if (monHasDamagingMoveOfType(carry, mType)) {
+      score += 48; // +20% permanent Carry damage multiplier!
+    } else if (party.some(p => p && !p.isFainted() && monHasDamagingMoveOfType(p, mType))) {
+      score += 22; // Matches a teammate's attack (routed directly to that teammate!)
+    } else {
+      score -= 10; // Nobody in party uses this attack type!
+    }
+  } else if (text.includes("scope_lens") || text.includes("wide_lens") || text.includes("quick_claw")) {
     score += 38;
   }
 
@@ -863,8 +1117,8 @@ function scoreRewardItem(
 
   // X-Items: stat-matched to our Carry's Atk vs SpAtk, over the full 4-wave pre-Boss window (X-Items last 5 waves!)
   // Strong (+72) before Evil Admin/Boss 1 (W114-115), (+82) before Evil Boss 2 (W165), and (+92) on E4 -> Rayquaza 195 -> Eternatus 200!
-  if (isCombatXItem(text)) {
-    if (!isXItemMatchingCarry(text, carry)) {
+  if (isCombatXItem(text, type)) {
+    if (!isXItemMatchingCarry(text, carry, type)) {
       score -= 15;
     } else if (ENDGAME_X_WAVES.has(wave)) {
       score += 92;
@@ -875,13 +1129,10 @@ function scoreRewardItem(
     }
   }
 
-  // Low-priority temporary filler
-  if (
-    text.includes("dire_hit")
-    || text.includes("guard_spec")
-    || text.includes("x_accuracy")
-    || text.includes("lure")
-  ) {
+  // Low-priority temporary filler (keep Lures viable early/mid <W165 for extra EXP & Shiny/catch double battles, penalize late W165+!)
+  if (text.includes("lure")) {
+    score += wave >= 165 ? -35 : -12;
+  } else if (text.includes("dire_hit") || text.includes("guard_spec") || text.includes("x_accuracy")) {
     score -= 12;
   } else if (text.includes("berry")) {
     score += 5;
@@ -949,33 +1200,69 @@ export function pickSmartShopAction(
   const ppNeed = getCarryPpNeed(aliveMons, wave);
   const lowPpNeeded = ppNeed.needed;
 
-  // 1 & 2. Buy Cost-Efficient Revive, Heal, PP Restore, or Pre-Boss X-Items from Shop
+  const pickCostMatchedPpShopIdx = (requireComfortableCash = false): number => {
+    let bestPpIdx = -1;
+    let bestPpScore = -1;
+    const multiMovesNeed = ppNeed.multiMoveLow || ppNeed.movesMissingPp >= 2;
+    const needMax = ppNeed.maxMissingSingleMove > 12;
+    for (let i = 0; i < shopOpts.length; i++) {
+      const opt = shopOpts[i];
+      const cost = opt?.cost ?? Number.POSITIVE_INFINITY;
+      const text = `${String(opt?.type?.name ?? "")} ${String((opt?.type as any)?.id ?? "")}`.toLowerCase();
+      if (!opt?.type || money < cost || (requireComfortableCash && money < cost * 2.5)) {
+        continue;
+      }
+      const isMaxElixir = text.includes("max_elixir") || text.includes("max elixir");
+      const isElixir = !isMaxElixir && text.includes("elixir");
+      const isMaxEther = text.includes("max_ether") || text.includes("max ether");
+      const isEther = !isMaxEther && text.includes("ether");
+      if (!isMaxElixir && !isElixir && !isMaxEther && !isEther) {
+        continue;
+      }
+      let ppScore = 0;
+      if (multiMovesNeed) {
+        // Elixir (1.0x cost, +10 PP all 4 moves) saves 60% cash vs Max Elixir (2.5x) on 10-15 PP Carries!
+        const preferMaxElixir = needMax && money >= cost * 2.5;
+        ppScore = isElixir
+          ? preferMaxElixir
+            ? 195
+            : 230
+          : isMaxElixir
+            ? preferMaxElixir
+              ? 225
+              : 175
+            : isMaxEther
+              ? 120
+              : 105;
+      } else {
+        // Single move missing <=10 PP: Ether (0.4x cost) restores 100% PP for 2.5x less money than Max Ether (1.0x)!
+        const needMaxSingle = ppNeed.maxMissingSingleMove > 10;
+        ppScore = isEther
+          ? needMaxSingle
+            ? 150
+            : 210
+          : isMaxEther
+            ? needMaxSingle
+              ? 195
+              : 160
+            : isElixir
+              ? 140
+              : 110;
+      }
+      if (ppScore > bestPpScore) {
+        bestPpScore = ppScore;
+        bestPpIdx = i;
+      }
+    }
+    return bestPpIdx;
+  };
+
+  // 1 & 2. Buy Cost-Efficient Revive, Heal, Status Cure, PP Restore, or Pre-Boss X-Items from Shop
   // Scan ALL shopOpts (0..shopOpts.length-1) so Revive, Max Revive, and Sacred Ash at slots 6+ are NEVER missed!
   if (shopPurchasesThisWave < effectiveMaxPurchases) {
     // Emergency 0-PP Carry Refill BEFORE regular potions: a 100% HP Carry stuck on Struggle is dead weight!
     if (lowPpNeeded && ppNeed.multiMoveLow) {
-      let bestPpIdx = -1;
-      let bestPpScore = -1;
-      for (let i = 0; i < shopOpts.length; i++) {
-        const opt = shopOpts[i];
-        const cost = opt?.cost ?? Number.POSITIVE_INFINITY;
-        const text = `${String(opt?.type?.name ?? "")} ${String((opt?.type as any)?.id ?? "")}`.toLowerCase();
-        if (!opt?.type || money < cost) {
-          continue;
-        }
-        const isMaxElixir = text.includes("max_elixir") || text.includes("max elixir");
-        const isElixir = !isMaxElixir && text.includes("elixir");
-        const isMaxEther = text.includes("max_ether") || text.includes("max ether");
-        const isEther = !isMaxEther && text.includes("ether");
-        if (!isMaxElixir && !isElixir && !isMaxEther && !isEther) {
-          continue;
-        }
-        const ppScore = isMaxElixir ? 220 : isElixir ? 190 : isMaxEther ? 120 : 100;
-        if (ppScore > bestPpScore) {
-          bestPpScore = ppScore;
-          bestPpIdx = i;
-        }
-      }
+      const bestPpIdx = pickCostMatchedPpShopIdx(false);
       if (bestPpIdx >= 0) {
         const opt = shopOpts[bestPpIdx];
         return {
@@ -988,9 +1275,9 @@ export function pickSmartShopAction(
 
     if (needRevive) {
       // Cost-efficient revive choice:
-      // - Sacred Ash ONLY when >= 3 mons are fainted (otherwise huge waste of money!)
-      // - Max Revive when Carry/major fight AND we have comfortable money (>= 2.5x cost)
-      // - Regular Revive otherwise!
+      // - Sacred Ash (10.0x) ONLY when >= 4 mons are fainted (4 x 2.75 = 11.0x > 10.0x; for 3 mons, 3x Max Revive = 8.25x is cheaper!)
+      // - Max Revive (2.75x, 100% HP) is cheaper than Revive (2.0x) + Max Potion (1.5x) = 3.5x before Bosses / for Carry!
+      // - Regular Revive (2.0x) otherwise!
       let bestRevIdx = -1;
       let bestRevScore = -1;
       for (let i = 0; i < shopOpts.length; i++) {
@@ -1009,9 +1296,9 @@ export function pickSmartShopAction(
 
         let revScore = 0;
         if (isSacred) {
-          revScore = faintedCount >= 3 ? 300 : 10; // Never buy Sacred Ash for 1-2 fainted mons
+          revScore = faintedCount >= 4 ? 300 : 10; // Strictly cheaper than Max Revive only at >= 4 fainted!
         } else if (isMaxRev) {
-          revScore = (upcomingMajorFight || slot0Fainted) && money >= cost * 2.5 ? 200 : 90;
+          revScore = (upcomingMajorFight || slot0Fainted) && money >= cost * 1.5 ? 210 : 110;
         } else {
           revScore = 150;
         }
@@ -1027,6 +1314,26 @@ export function pickSmartShopAction(
           shopIndex: bestRevIdx,
           label: `Smart Shop: Mua ${opt.type.name} (${opt.cost}₽)`,
         };
+      }
+    }
+
+    // Cure crippling status (Paralysis/Burn/Freeze/Poison/Sleep) on healthy Carry with cheap Full Heal (1.0x vs Full Restore 2.25x!)
+    const leadStatus = lead?.status?.effect;
+    const leadHasCripplingStatus = Boolean(
+      leadStatus && leadStatus !== StatusEffect.NONE && leadStatus !== StatusEffect.FAINT,
+    );
+    if (leadHasCripplingStatus && leadHpRatio >= 0.7) {
+      for (let i = 0; i < shopOpts.length; i++) {
+        const opt = shopOpts[i];
+        const cost = opt?.cost ?? Number.POSITIVE_INFINITY;
+        const text = `${String(opt?.type?.name ?? "")} ${String((opt?.type as any)?.id ?? "")}`.toLowerCase();
+        if (opt?.type && money >= cost && (text.includes("full_heal") || text.includes("full heal"))) {
+          return {
+            action: ACTION_RANGES.SHOP_START + Math.min(5, i),
+            shopIndex: i,
+            label: `Smart Shop: Mua ${opt.type.name} [Status] (${opt.cost}₽)`,
+          };
+        }
       }
     }
 
@@ -1102,36 +1409,8 @@ export function pickSmartShopAction(
       }
     }
 
-    if (lowPpNeeded) {
-      // Prefer Elixir / Max Elixir when >= 2 moves are low/empty (restores ALL 4 moves at once!),
-      // otherwise prefer Ether / Max Ether for a single low-PP move!
-      let bestPpIdx = -1;
-      let bestPpScore = -1;
-      for (let i = 0; i < shopOpts.length; i++) {
-        const opt = shopOpts[i];
-        const cost = opt?.cost ?? Number.POSITIVE_INFINITY;
-        const text = `${String(opt?.type?.name ?? "")} ${String((opt?.type as any)?.id ?? "")}`.toLowerCase();
-        if (!opt?.type || money < cost) {
-          continue;
-        }
-        const isMaxElixir = text.includes("max_elixir") || text.includes("max elixir");
-        const isElixir = !isMaxElixir && text.includes("elixir");
-        const isMaxEther = text.includes("max_ether") || text.includes("max ether");
-        const isEther = !isMaxEther && text.includes("ether");
-        if (!isMaxElixir && !isElixir && !isMaxEther && !isEther) {
-          continue;
-        }
-        let ppScore = 0;
-        if (ppNeed.multiMoveLow) {
-          ppScore = isMaxElixir ? 220 : isElixir ? 190 : isMaxEther ? 120 : 100;
-        } else {
-          ppScore = isEther ? 180 : isMaxEther ? 165 : isElixir ? 140 : 120;
-        }
-        if (ppScore > bestPpScore) {
-          bestPpScore = ppScore;
-          bestPpIdx = i;
-        }
-      }
+    if (lowPpNeeded || (upcomingMajorFight && ppNeed.preBossTopUp)) {
+      const bestPpIdx = pickCostMatchedPpShopIdx(!lowPpNeeded);
       if (bestPpIdx >= 0) {
         const opt = shopOpts[bestPpIdx];
         return {
@@ -1149,8 +1428,8 @@ export function pickSmartShopAction(
         if (
           opt?.type
           && money >= (opt.cost ?? Number.POSITIVE_INFINITY) * 1.2
-          && isCombatXItem(text)
-          && isXItemMatchingCarry(text, slot0 ?? lead)
+          && isCombatXItem(text, opt.type)
+          && isXItemMatchingCarry(text, slot0 ?? lead, opt.type)
         ) {
           return {
             action: ACTION_RANGES.SHOP_START + Math.min(5, i),
@@ -1245,10 +1524,21 @@ export function pickSmartShopAction(
     const chosenType = rewardOptions[bestRewardIdx].type as any;
     const itemId =
       `${String(chosenType?.id ?? "")} ${String(chosenType?.key ?? "")} ${String(chosenType?.localeKey ?? "")}`.toLowerCase();
+    const ctorLower = String(chosenType?.constructor?.name ?? "").toLowerCase();
+    const vitaminStat =
+      typeof chosenType?.stat === "number" && ctorLower.includes("basestatbooster")
+        ? (chosenType.stat as Stat)
+        : undefined;
+    const boostMoveType =
+      typeof chosenType?.moveType === "number" && ctorLower.includes("attacktypebooster")
+        ? (chosenType.moveType as PokemonType)
+        : undefined;
     return {
       action: ACTION_RANGES.REWARD_START + bestRewardIdx,
       label: `Smart Shop: Thưởng ${rewardOptions[bestRewardIdx].type.name}`,
       itemId,
+      vitaminStat,
+      boostMoveType,
     };
   }
 
