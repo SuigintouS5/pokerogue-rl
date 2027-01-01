@@ -45,8 +45,10 @@ export function executeAction(scene: BattleScene, actionId: number): ActionExecu
 
       if (pm) {
         const moveTargets = getMoveTargets(mon, pm.moveId);
-        // If single-target move in a double battle, pass explicit target directly
-        if (!moveTargets.multiple && moveTargets.targets.includes(preferredTarget)) {
+        const field = scene.getField?.() ?? [];
+        const liveTargets = moveTargets.targets.filter(t => Boolean(field[t] && !field[t].isFainted?.()));
+        // If single-target move in a double battle, pass explicit LIVE target directly
+        if (!moveTargets.multiple && liveTargets.includes(preferredTarget)) {
           const ok = cmdPhase.handleCommand(Command.FIGHT, moveIdx, MoveUseMode.NORMAL, {
             move: pm.moveId,
             targets: [preferredTarget],
@@ -57,11 +59,11 @@ export function executeAction(scene: BattleScene, actionId: number): ActionExecu
           }
         }
         // If spread/multi-target move in a double battle (e.g. Bulldoze, Earthquake, Astral Barrage),
-        // pass all moveTargets directly so browser UI never stalls waiting on TARGET_SELECT!
-        if (moveTargets.multiple && moveTargets.targets.length > 0) {
+        // pass ONLY live/non-empty targets so 2v1 Eternamax never passes an undefined ENEMY_2 slot to MovePhase!
+        if (moveTargets.multiple && liveTargets.length > 0) {
           const ok = cmdPhase.handleCommand(Command.FIGHT, moveIdx, MoveUseMode.NORMAL, {
             move: pm.moveId,
-            targets: moveTargets.targets,
+            targets: liveTargets,
             useMode: MoveUseMode.NORMAL,
           });
           if (ok) {
