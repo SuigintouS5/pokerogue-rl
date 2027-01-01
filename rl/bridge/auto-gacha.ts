@@ -108,6 +108,77 @@ export function countMetaStats(scene: BattleScene): {
  * 2. Reduce Starter Cost (up to VALUE_REDUCTION_MAX = 2)
  * 3. Buy Same-Species Egg (once Passive + Cost Reductions are maxed, if incubator has space)
  */
+/**
+ * Returns true if a starter is ALREADY 100% maxed out across all 7 progression pillars:
+ * 1) Passive unlocked, 2) Max Cost Reduction, 3) All 4 Egg Moves, 4) 6x31 IVs,
+ * 5) Full Shiny (T1 + T2 + T3), 6) All Species Abilities, 7) Optimal Nature unlocked!
+ * When true, skip buying redundant Same-Species Eggs so candy/incubator slots go to unfinished starters & vouchers.
+ */
+function isStarterFullyMaxed(scene: BattleScene, speciesId: SpeciesId, dex: any, entry: any): boolean {
+  if (!dex || !entry) {
+    return false;
+  }
+  // 1) Passive & 2) Cost Reduction
+  if ((entry.passiveAttr & PassiveAttr.UNLOCKED) === 0) {
+    return false;
+  }
+  if ((entry.valueReduction ?? 0) < VALUE_REDUCTION_MAX) {
+    return false;
+  }
+  // 3) All Egg Moves unlocked
+  const eggMoveList = (speciesEggMoves as any)?.[speciesId] as MoveId[] | undefined;
+  const expectedEggMoves = Array.isArray(eggMoveList) ? eggMoveList.filter(Boolean).length : 4;
+  const eggMask = Number(entry.eggMoves) || 0;
+  for (let i = 0; i < expectedEggMoves; i++) {
+    if ((eggMask & (1 << i)) === 0) {
+      return false;
+    }
+  }
+  // 4) All 6 IVs == 31
+  const ivs = dex.ivs;
+  if (!Array.isArray(ivs) || ivs.length < 6 || ivs.some((v: number) => (v ?? 0) < 31)) {
+    return false;
+  }
+  // 5) Full Shiny (Tier 1 + Tier 2 + Tier 3)
+  const caughtAttr = parseMaybeBigInt(dex.caughtAttr);
+  if (
+    (caughtAttr & DexAttr.SHINY) === 0n
+    || (caughtAttr & DexAttr.VARIANT_2) === 0n
+    || (caughtAttr & DexAttr.VARIANT_3) === 0n
+  ) {
+    return false;
+  }
+  // 6) All Abilities available on the species unlocked
+  let species: any;
+  try {
+    species = speciesDataRegistry.getSpecies(speciesId);
+  } catch {
+    return false;
+  }
+  if (!species) {
+    return false;
+  }
+  const abAttr = Number(entry.abilityAttr) || 0;
+  if (species.ability1 && (abAttr & AbilityAttr.ABILITY_1) === 0) {
+    return false;
+  }
+  if (species.ability2 && (abAttr & AbilityAttr.ABILITY_2) === 0) {
+    return false;
+  }
+  if (species.abilityHidden && (abAttr & AbilityAttr.ABILITY_HIDDEN) === 0) {
+    return false;
+  }
+  // 7) Optimal Nature for this starter's full evolution/form profile is already unlocked
+  const natureAttr = Number(dex.natureAttr) || 0;
+  const unlockedNatures: Nature[] = scene.gameData?.getNaturesForAttr?.(natureAttr) ?? [];
+  const allNaturesDex = { natureAttr: (1 << 25) - 1 };
+  const idealNature = pickBestUnlockedNature(scene, allNaturesDex, species, eggMoveList ?? [], 0 as Nature);
+  if (!unlockedNatures.includes(idealNature)) {
+    return false;
+  }
+  return true;
+}
+
 export function runAutoCandyUpgrades(scene: BattleScene): {
   passivesUnlocked: number;
   costReductionsBought: number;
@@ -167,10 +238,11 @@ export function runAutoCandyUpgrades(scene: BattleScene): {
       costReductionsBought++;
     }
 
-    // 3. Same-Species Egg (once Passive + Cost Reductions are maxed)
+    // 3. Same-Species Egg (once Passive + Cost Reductions are maxed, SKIP if starter is already 100% maxed!)
     if (
       (entry.passiveAttr & PassiveAttr.UNLOCKED) !== 0
       && (entry.valueReduction ?? 0) >= VALUE_REDUCTION_MAX
+      && !isStarterFullyMaxed(scene, speciesId, dex, entry)
       && Array.isArray(gd.eggs)
     ) {
       const eggCost = getSameSpeciesEggCandyCounts(baseCost as any);
@@ -246,7 +318,7 @@ export async function spendAndHatchAllVouchers(
   let totalCostReds = 0;
   let totalSpeciesEggs = 0;
 
-  for (let round = 0; round < 30; round++) {
+  for (let round = 0; round < 80; round++) {
     const res = runAutoGacha(scene, machine);
     totalPulled += res.eggsPulled;
     totalPassives += res.passivesUnlocked;
