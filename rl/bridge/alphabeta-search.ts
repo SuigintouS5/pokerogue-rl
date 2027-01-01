@@ -3170,6 +3170,9 @@ function getDoubleSlotActions(
     const targetsForMove = isEnemyAoe ? [aliveEnemies[0]] : aliveEnemies;
     for (const { mon: target, base, tag } of targetsForMove) {
       if (mv.category === MoveCategory.STATUS) {
+        if (pMon.taunted) {
+          continue;
+        }
         if (HEAL_MOVES.has(mv.lowerName)) {
           if (pMon.hp / pMon.maxHp < 0.55) {
             actions.push({ action: base + mv.index, label: `${mv.name}${tag}`, hint: 75 });
@@ -3220,16 +3223,25 @@ function getDoubleSlotActions(
           continue;
         }
         if (isPhysSetup || isSpecSetup || mv.lowerName === "shell smash") {
-          const hasAttackWithPp = pMon.moves.some(
-            m => m.usable && m.pp > 0 && m.category !== MoveCategory.STATUS && m.power > 0,
+          const hasPhysPp = pMon.moves.some(
+            m => m.usable && m.pp > 0 && m.category === MoveCategory.PHYSICAL && m.power > 0,
           );
-          if (!hasAttackWithPp || pMon.hp / pMon.maxHp < 0.55) {
+          const hasSpecPp = pMon.moves.some(
+            m => m.usable && m.pp > 0 && m.category === MoveCategory.SPECIAL && m.power > 0,
+          );
+          if ((!hasPhysPp && !hasSpecPp) || pMon.hp / pMon.maxHp < 0.55) {
             continue;
           }
-          if (isPhysSetup && (pMon.stats[Stat.SPATK] > pMon.stats[Stat.ATK] * 1.2 || pMon.stages[Stat.ATK] >= 2)) {
+          if (
+            isPhysSetup
+            && (!hasPhysPp || pMon.stats[Stat.SPATK] > pMon.stats[Stat.ATK] * 1.2 || pMon.stages[Stat.ATK] >= 2)
+          ) {
             continue;
           }
-          if (isSpecSetup && (pMon.stats[Stat.ATK] > pMon.stats[Stat.SPATK] * 1.2 || pMon.stages[Stat.SPATK] >= 2)) {
+          if (
+            isSpecSetup
+            && (!hasSpecPp || pMon.stats[Stat.ATK] > pMon.stats[Stat.SPATK] * 1.2 || pMon.stages[Stat.SPATK] >= 2)
+          ) {
             continue;
           }
           actions.push({ action: base + mv.index, label: `${mv.name}${tag}`, hint: 55 });
@@ -3758,12 +3770,13 @@ function evaluateDoubleState(state: DoubleSimState): number {
   for (const s of state.pSlots) {
     if (s >= 0) {
       const m = state.playerParty[s];
-      const hasAttackPp = m.moves.some(mv => mv.pp > 0 && mv.category !== MoveCategory.STATUS && mv.power > 0);
-      if (m.hp > 0 && hasAttackPp && m.hp / m.maxHp > 0.5) {
+      const hasPhysPp = m.moves.some(mv => mv.pp > 0 && mv.category === MoveCategory.PHYSICAL && mv.power > 0);
+      const hasSpecPp = m.moves.some(mv => mv.pp > 0 && mv.category === MoveCategory.SPECIAL && mv.power > 0);
+      if (m.hp > 0 && (hasPhysPp || hasSpecPp) && m.hp / m.maxHp > 0.5) {
         const mult = (hasMultiBarBoss ? 2.4 : 1.4) * finishBossScale;
         setupBonus +=
-          (Math.min(4, Math.max(0, m.stages[Stat.ATK])) * 38
-            + Math.min(4, Math.max(0, m.stages[Stat.SPATK])) * 38
+          ((hasPhysPp ? Math.min(4, Math.max(0, m.stages[Stat.ATK])) * 38 : 0)
+            + (hasSpecPp ? Math.min(4, Math.max(0, m.stages[Stat.SPATK])) * 38 : 0)
             + Math.min(2, Math.max(0, m.stages[Stat.SPD])) * 24)
           * mult;
       }
