@@ -668,15 +668,23 @@ export function scoreMoveForLearnset(mon: PlayerPokemon, move: any, existingMove
     return 15;
   }
 
-  // Damaging move: compare against Pokemon's Atk vs SpAtk bias!
-  const atk = mon.stats?.[Stat.ATK] ?? 10;
+  // Damaging move: compare against Pokemon's effective Atk (2x with Huge/Pure Power!) vs SpAtk bias!
+  const abLower = String(mon.getAbility?.()?.name ?? "").toLowerCase();
+  const passiveLower = (mon as any)?.hasPassive?.()
+    ? String((mon as any)?.getPassiveAbility?.()?.name ?? "").toLowerCase()
+    : "";
+  const hasDoubleAtk =
+    abLower === "huge power"
+    || abLower === "pure power"
+    || passiveLower === "huge power"
+    || passiveLower === "pure power";
+  const atk = (mon.stats?.[Stat.ATK] ?? 10) * (hasDoubleAtk ? 2 : 1);
   const spatk = mon.stats?.[Stat.SPATK] ?? 10;
   const statFit =
     move.category === MoveCategory.PHYSICAL
       ? atk / Math.max(1, (atk + spatk) / 2)
       : spatk / Math.max(1, (atk + spatk) / 2);
 
-  const abLower = String(mon.getAbility?.()?.name ?? "").toLowerCase();
   const hasNoRecoil = abLower === "rock head" || abLower === "magic guard";
   const hasSkillLink = abLower === "skill link";
 
@@ -771,6 +779,49 @@ export function scoreMoveForLearnset(mon: PlayerPokemon, move: any, existingMove
       p *= 1.38;
     } else if (DRAIN_LEARN.has(mn)) {
       p *= 1.3;
+    }
+    // Probability-tiered stat-boosting & enemy-debuffing damaging moves:
+    // - Tier 1 (100% guaranteed snowball / -2 defense shred): Torch Song, Mystical Power, Lumina Crash, Acid Spray, Esper Wing, Aqua Step...
+    // - Tier 2 (40-70% proc, expected-value weighted): Fiery Dance (50%), Charge Beam (70%), Diamond Storm (50%), Seed Flare (40%), Luster Purge/Mist Ball (50%)
+    // - Tier 3 (10-20% low proc): tiny 1.04x tie-breaker only so 60-BP Ancient Power never beats 90+ BP STAB!
+    if (mn === "torch song" || mn === "mystical power" || mn === "lumina crash" || mn === "acid spray") {
+      p *= 1.45;
+    } else if (mn === "esper wing") {
+      p *= 1.42; // 100% +1 Speed + high-crit
+    } else if (mn === "aqua step") {
+      p *= 1.35; // 80 BP + 100% +1 Speed
+    } else if (mn === "power-up punch") {
+      p *= 1.3; // 100% +1 Atk
+    } else if (mn === "trailblaze" || mn === "flame charge" || mn === "aura wheel") {
+      p *= 1.25; // 100% +1 Speed
+    } else if (mn === "fire lash" || mn === "grav apple" || mn === "apple acid" || mn === "thunderous kick") {
+      p *= 1.22; // 100% -1 Def/SpDef
+    } else if (mn === "fiery dance" || mn === "charge beam" || mn === "diamond storm" || mn === "seed flare") {
+      p *= 1.18; // 40-70% high-value stat proc (strictly below 100% tier!)
+    } else if (
+      mn === "luster purge"
+      || mn === "mist ball"
+      || mn === "mystical fire"
+      || mn === "spirit break"
+      || mn === "snarl"
+      || mn === "trop kick"
+      || mn === "lunge"
+      || mn === "breaking swipe"
+      || mn === "chilling water"
+      || mn === "icy wind"
+      || mn === "electroweb"
+      || mn === "drum beating"
+    ) {
+      p *= 1.12; // 50% -1 SpDef/SpAtk or 100% -1 enemy Atk/SpAtk/Speed
+    } else if (
+      mn === "ancient power"
+      || mn === "ominous wind"
+      || mn === "silver wind"
+      || mn === "meteor mash"
+      || mn === "metal claw"
+      || mn === "steel wing"
+    ) {
+      p *= 1.04; // 10-20% low-chance proc: tiny tie-breaker only
     }
     // Recoil moves (Flare Blitz, Brave Bird, Wood Hammer, Head Smash) chip down Carry unless Rock Head / Magic Guard!
     if (!hasNoRecoil) {

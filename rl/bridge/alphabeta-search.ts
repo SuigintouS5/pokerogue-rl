@@ -75,7 +75,13 @@ interface SimMon {
   starfBerries: number;
   hasToxicOrb: boolean;
   hasFlameOrb: boolean;
+  whiteHerbs: number;
+  hasBaton: boolean;
   taunted: boolean;
+  confused: boolean;
+  cursed: boolean;
+  saltCured: boolean;
+  encoredMoveIdx: number;
   substituteHp: number;
   perishTurns: number;
   soulDewStacks: number;
@@ -966,6 +972,23 @@ function calcDamage(
   return dmg;
 }
 
+/** Restore any negative stat stages if holding White Herb (100% deterministic!). */
+function tryTriggerWhiteHerb(mon: SimMon): void {
+  if (mon.hp <= 0 || mon.whiteHerbs <= 0) {
+    return;
+  }
+  let hadNegative = false;
+  for (let s = 1; s <= 5; s++) {
+    if (mon.stages[s] < 0) {
+      mon.stages[s] = 0;
+      hadNegative = true;
+    }
+  }
+  if (hadNegative) {
+    mon.whiteHerbs--;
+  }
+}
+
 function cloneMon(m: SimMon): SimMon {
   return {
     ...m,
@@ -1089,6 +1112,8 @@ function snapshotMon(
   let starfBerries = 0;
   let hasToxicOrb = false;
   let hasFlameOrb = false;
+  let whiteHerbs = 0;
+  let hasBaton = false;
   let evioliteMult = 1;
   let speciesAtkMult = 1;
   let speciesSpAtkMult = 1;
@@ -1170,6 +1195,12 @@ function snapshotMon(
       soulDewStacks += stacks;
     } else if (idLower.includes("scope_lens") || idLower.includes("razor_claw")) {
       scopeLensStacks += stacks;
+    } else if (idLower.includes("leek") || idLower.includes("lucky_punch")) {
+      scopeLensStacks += 2;
+    } else if (idLower.includes("white_herb") || idLower.includes("white herb")) {
+      whiteHerbs += stacks;
+    } else if (idLower === "baton") {
+      hasBaton = true;
     } else if (idLower.includes("toxic_orb")) {
       hasToxicOrb = true;
     } else if (idLower.includes("flame_orb")) {
@@ -1189,6 +1220,20 @@ function snapshotMon(
   }
 
   const taunted = Boolean((mon as any).getTag?.(BattlerTagType.TAUNT));
+  const confused = Boolean((mon as any).getTag?.(BattlerTagType.CONFUSED));
+  const cursed = Boolean((mon as any).getTag?.(BattlerTagType.CURSED));
+  const saltCured = Boolean((mon as any).getTag?.(BattlerTagType.SALT_CURED));
+  const encoreTag = (mon as any).getTag?.(BattlerTagType.ENCORE) as any;
+  let encoredMoveIdx = -1;
+  if (encoreTag && typeof encoreTag.moveId === "number") {
+    const rawMoves = mon.getMoveset?.() ?? [];
+    for (let mi = 0; mi < rawMoves.length; mi++) {
+      if (rawMoves[mi]?.moveId === encoreTag.moveId) {
+        encoredMoveIdx = mi;
+        break;
+      }
+    }
+  }
   const subTag = (mon as any).getTag?.(BattlerTagType.SUBSTITUTE) as any;
   const substituteHp = subTag ? Math.max(1, Number(subTag.hp ?? Math.floor(maxHp * 0.25))) : 0;
   const perishTag = (mon as any).getTag?.(BattlerTagType.PERISH_SONG) as any;
@@ -1262,7 +1307,13 @@ function snapshotMon(
     starfBerries,
     hasToxicOrb,
     hasFlameOrb,
+    whiteHerbs,
+    hasBaton,
     taunted,
+    confused,
+    cursed,
+    saltCured,
+    encoredMoveIdx,
     substituteHp,
     perishTurns,
     soulDewStacks,
@@ -1522,11 +1573,18 @@ function applyMoveEffect(
       } else if (n === "salt cure" && defender.hp > 0) {
         defender.seeded = true;
       }
-      if (n === "torch song") {
+      if (n === "torch song" || n === "mystical power") {
         attacker.stages[Stat.SPATK] = clampStage(attacker.stages[Stat.SPATK] + 1 * statSign);
       } else if (n === "power-up punch") {
         attacker.stages[Stat.ATK] = clampStage(attacker.stages[Stat.ATK] + 1 * statSign);
-      } else if (n === "flame charge" || n === "trailblaze" || n === "aqua step" || n === "rapid spin") {
+      } else if (
+        n === "flame charge"
+        || n === "trailblaze"
+        || n === "aqua step"
+        || n === "rapid spin"
+        || n === "esper wing"
+        || n === "aura wheel"
+      ) {
         attacker.stages[Stat.SPD] = clampStage(attacker.stages[Stat.SPD] + 1 * statSign);
       } else if (SELF_SPATK_DROP2_MOVES.has(n)) {
         attacker.stages[Stat.SPATK] = clampStage(attacker.stages[Stat.SPATK] - 2 * statSign);
@@ -1549,6 +1607,44 @@ function applyMoveEffect(
           attacker.stages[Stat.ATK] = clampStage(attacker.stages[Stat.ATK] - 1 * statSign);
         }
       }
+      // 100%-guaranteed enemy stat-drop damaging moves (only deterministic 100% procs — never assume 10-50% RNG procs!)
+      if (
+        defender.hp > 0
+        && !hasAbility(defender, "clear body")
+        && !hasAbility(defender, "white smoke")
+        && !hasAbility(defender, "full metal body")
+      ) {
+        const defSign = hasAbility(defender, "contrary") ? 1 : -1;
+        if (n === "lumina crash" || n === "acid spray") {
+          defender.stages[Stat.SPDEF] = clampStage(defender.stages[Stat.SPDEF] + 2 * defSign);
+        } else if (n === "apple acid") {
+          defender.stages[Stat.SPDEF] = clampStage(defender.stages[Stat.SPDEF] + 1 * defSign);
+        } else if (n === "fire lash" || n === "grav apple" || n === "thunderous kick") {
+          defender.stages[Stat.DEF] = clampStage(defender.stages[Stat.DEF] + 1 * defSign);
+        } else if (
+          n === "snarl"
+          || n === "spirit break"
+          || n === "mystical fire"
+          || n === "struggle bug"
+          || n === "skitter smack"
+        ) {
+          defender.stages[Stat.SPATK] = clampStage(defender.stages[Stat.SPATK] + 1 * defSign);
+        } else if (n === "trop kick" || n === "lunge" || n === "breaking swipe" || n === "chilling water") {
+          defender.stages[Stat.ATK] = clampStage(defender.stages[Stat.ATK] + 1 * defSign);
+        } else if (
+          n === "icy wind"
+          || n === "electroweb"
+          || n === "bulldoze"
+          || n === "rock tomb"
+          || n === "mud shot"
+          || n === "drum beating"
+          || n === "low sweep"
+        ) {
+          defender.stages[Stat.SPD] = clampStage(defender.stages[Stat.SPD] + 1 * defSign);
+        }
+        tryTriggerWhiteHerb(defender);
+      }
+      tryTriggerWhiteHerb(attacker);
       if (LOCK_IN_MOVES.has(n)) {
         if (attacker.lockTurns > 0) {
           attacker.lockTurns--;
@@ -1632,7 +1728,17 @@ function applyMoveEffect(
         attacker.stages[Stat.SPATK] = clampStage(attacker.stages[Stat.SPATK] + 1 * statSign);
       }
       if (hasAbility(attacker, "beast boost")) {
-        const bestStat = attacker.stats[Stat.SPATK] > attacker.stats[Stat.ATK] ? Stat.SPATK : Stat.ATK;
+        // Exact PokéRogue/mainline Beast Boost: highest of all 5 battle stats (tie-break order: Atk > Def > SpAtk > SpDef > Spd)
+        const order = [Stat.ATK, Stat.DEF, Stat.SPATK, Stat.SPDEF, Stat.SPD];
+        let bestStat = Stat.ATK;
+        let bestVal = -1;
+        for (const st of order) {
+          const val = attacker.stats[st] ?? 0;
+          if (val > bestVal) {
+            bestVal = val;
+            bestStat = st;
+          }
+        }
         attacker.stages[bestStat] = clampStage(attacker.stages[bestStat] + 1 * statSign);
       }
     }
@@ -1734,6 +1840,7 @@ function applyMoveEffect(
     attacker.stages[Stat.SPD] = clampStage(attacker.stages[Stat.SPD] + 2);
     attacker.stages[Stat.DEF] = clampStage(attacker.stages[Stat.DEF] - 1);
     attacker.stages[Stat.SPDEF] = clampStage(attacker.stages[Stat.SPDEF] - 1);
+    tryTriggerWhiteHerb(attacker);
   } else if (n === "belly drum") {
     // Group 2: Belly Drum costs 50% Max HP to reach +6 Atk (fails if <= 50% HP!)
     if (attacker.hp > attacker.maxHp * 0.5) {
@@ -1842,9 +1949,23 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
       if (hasAbility(pMon, "regenerator") && pMon.hp > 0) {
         pMon.hp = Math.min(pMon.maxHp, pMon.hp + pMon.maxHp * 0.33);
       }
+      const passedBatonStages = pMon.hasBaton
+        ? ([...pMon.stages] as [number, number, number, number, number, number])
+        : null;
       pMon.stages = [0, 0, 0, 0, 0, 0];
+      pMon.confused = false;
+      pMon.cursed = false;
+      pMon.saltCured = false;
+      pMon.encoredMoveIdx = -1;
+      pMon.taunted = false;
+      pMon.seeded = false;
+      pMon.perishTurns = 0;
+      pMon.substituteHp = 0;
       next.pActive = newSlot;
       pMon = next.playerParty[next.pActive];
+      if (passedBatonStages) {
+        pMon.stages = passedBatonStages;
+      }
       pMon.turnCount = 1;
       applyEntryWeatherTerrain(pMon, next);
       // Intimidate drops opponent's Atk on switch-in!
@@ -1855,6 +1976,7 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
         && !hasAbility(eMon, "inner focus")
       ) {
         eMon.stages[Stat.ATK] = clampStage(eMon.stages[Stat.ATK] - 1);
+        tryTriggerWhiteHerb(eMon);
       }
     }
     // Enemy gets a free hit on the switched-in Pokemon (worst-case 1.0x max roll!)
@@ -1911,9 +2033,23 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
               if (hasAbility(pMon, "regenerator")) {
                 pMon.hp = Math.min(pMon.maxHp, pMon.hp + pMon.maxHp * 0.33);
               }
+              const passedBatonStages = pMon.hasBaton
+                ? ([...pMon.stages] as [number, number, number, number, number, number])
+                : null;
               pMon.stages = [0, 0, 0, 0, 0, 0];
+              pMon.confused = false;
+              pMon.cursed = false;
+              pMon.saltCured = false;
+              pMon.encoredMoveIdx = -1;
+              pMon.taunted = false;
+              pMon.seeded = false;
+              pMon.perishTurns = 0;
+              pMon.substituteHp = 0;
               next.pActive = rep;
               pMon = next.playerParty[next.pActive];
+              if (passedBatonStages) {
+                pMon.stages = passedBatonStages;
+              }
               pMon.turnCount = 1;
               applyEntryWeatherTerrain(pMon, next);
             }
@@ -2114,6 +2250,29 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
       const drain = eMon.maxHp / 8;
       eMon.hp = Math.max(0, eMon.hp - drain);
       pMon.hp = Math.min(pMon.maxHp, pMon.hp + drain);
+    }
+    if (pMon.seeded && !hasAbility(pMon, "magic guard")) {
+      const drain = pMon.maxHp / 8;
+      pMon.hp = Math.max(0, pMon.hp - drain);
+      eMon.hp = Math.min(eMon.maxHp, eMon.hp + drain);
+    }
+    if (pMon.cursed && !hasAbility(pMon, "magic guard")) {
+      pMon.hp = Math.max(0, pMon.hp - pMon.maxHp / 4);
+    }
+    if (eMon.cursed && !hasAbility(eMon, "magic guard")) {
+      eMon.hp = Math.max(0, eMon.hp - eMon.maxHp / 4);
+    }
+    if (pMon.saltCured && !hasAbility(pMon, "magic guard")) {
+      const saltFrac = pMon.types.includes(PokemonType.WATER) || pMon.types.includes(PokemonType.STEEL) ? 0.25 : 0.125;
+      pMon.hp = Math.max(0, pMon.hp - pMon.maxHp * saltFrac);
+    }
+    if (eMon.saltCured && !hasAbility(eMon, "magic guard")) {
+      const saltFrac = eMon.types.includes(PokemonType.WATER) || eMon.types.includes(PokemonType.STEEL) ? 0.25 : 0.125;
+      eMon.hp = Math.max(0, eMon.hp - eMon.maxHp * saltFrac);
+    }
+    // Confused player mon faces 33% self-hit risk each turn (encourages switching out to cure when chipped/stalled!)
+    if (pMon.confused && pMon.hp > 0) {
+      pMon.hp = Math.max(0, pMon.hp - pMon.maxHp * 0.08);
     }
     if (
       eMon.status === StatusEffect.BURN
@@ -2401,6 +2560,9 @@ function getOrderedPlayerActions(
       continue;
     }
     if (pMon.taunted && mv.category === MoveCategory.STATUS) {
+      continue;
+    }
+    if (pMon.encoredMoveIdx >= 0 && mv.index !== pMon.encoredMoveIdx) {
       continue;
     }
     let hint = 0;
@@ -3178,6 +3340,9 @@ function getDoubleSlotActions(
       continue;
     }
     if (pMon.taunted && mv.category === MoveCategory.STATUS) {
+      continue;
+    }
+    if (pMon.encoredMoveIdx >= 0 && mv.index !== pMon.encoredMoveIdx) {
       continue;
     }
     const isAllyAoe = DOUBLE_ALLY_AOE_MOVES.has(mv.lowerName);

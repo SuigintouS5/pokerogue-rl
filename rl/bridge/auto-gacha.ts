@@ -585,16 +585,122 @@ const SPEC_SYNERGY_ABILITIES = new Set([
   "beads of ruin",
 ]);
 
+function isHugeOrPurePowerAbilityId(abilityId: number | undefined): boolean {
+  if (!abilityId) {
+    return false;
+  }
+  const n = String(allAbilities[abilityId]?.name ?? "").toLowerCase();
+  return n === "huge power" || n === "pure power";
+}
+
+interface FinalFormProfile {
+  primaryFinalSpecies: any;
+  effectiveStats: number[];
+  hasDualOffensiveForms: boolean;
+}
+
+/**
+ * Universally inspects a starter's full evolution tree (`getEvolutions`) AND all alternate/Mega/Fusion forms
+ * (`forms` + `Huge Power`/`Pure Power` 2x effective Atk) so Nature & Ability selection automatically handles:
+ * - Stat/Ability flips on evolution (Magikarp -> Gyarados Moxie, Feebas -> Milotic, Trapinch -> Flygon...)
+ * - Huge Power / Pure Power 2x Atk (Mega Starmie, Azumarill, Medicham, Mega Mawile, Diggersby...)
+ * - Multi-branch / Dual-offensive forms (Starmie, Mega Dragonite, Zygarde, Calyrex, Kyurem, Necrozma, Cosmog, Mewtwo, Charizard...)
+ */
+function analyzeFinalForms(species: any): FinalFormProfile {
+  const defaultStats: number[] = species?.baseStats ?? [50, 50, 50, 50, 50, 50];
+  if (!species?.speciesId) {
+    return { primaryFinalSpecies: species, effectiveStats: [...defaultStats], hasDualOffensiveForms: false };
+  }
+
+  const visited = new Set<number>([species.speciesId]);
+  const queue: any[] = [species];
+  const terminalSpecies: any[] = [];
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    const evos = speciesDataRegistry.hasEvolutions(cur.speciesId)
+      ? (speciesDataRegistry.getEvolutions(cur.speciesId) ?? [])
+      : [];
+    const nextList: any[] = [];
+    for (const evo of evos) {
+      if (evo?.speciesId !== undefined && !visited.has(evo.speciesId)) {
+        visited.add(evo.speciesId);
+        const nextSp = speciesDataRegistry.getSpecies(evo.speciesId);
+        if (nextSp) {
+          nextList.push(nextSp);
+          queue.push(nextSp);
+        }
+      }
+    }
+    if (nextList.length === 0) {
+      terminalSpecies.push(cur);
+    }
+  }
+
+  if (terminalSpecies.length === 0) {
+    terminalSpecies.push(species);
+  }
+
+  let primaryFinalSpecies = terminalSpecies[0];
+  let bestBst = primaryFinalSpecies?.baseTotal ?? 0;
+  let hasPhysBranch = false;
+  let hasSpecBranch = false;
+
+  const evalForm = (stats: number[], ab1?: number, ab2?: number, abH?: number) => {
+    const hasDoubleAtk =
+      isHugeOrPurePowerAbilityId(ab1) || isHugeOrPurePowerAbilityId(ab2) || isHugeOrPurePowerAbilityId(abH);
+    const effAtk = (stats[Stat.ATK] ?? 50) * (hasDoubleAtk ? 2 : 1);
+    const spAtk = stats[Stat.SPATK] ?? 50;
+    if (effAtk > spAtk * 1.15) {
+      hasPhysBranch = true;
+    } else if (spAtk > effAtk * 1.15) {
+      hasSpecBranch = true;
+    } else {
+      hasPhysBranch = true;
+      hasSpecBranch = true;
+    }
+  };
+
+  for (const sp of terminalSpecies) {
+    if ((sp?.baseTotal ?? 0) > bestBst) {
+      bestBst = sp.baseTotal ?? 0;
+      primaryFinalSpecies = sp;
+    }
+    const baseStats: number[] = sp?.baseStats ?? defaultStats;
+    evalForm(baseStats, sp?.ability1, sp?.ability2, sp?.abilityHidden);
+    for (const form of sp?.forms ?? []) {
+      const fStats: number[] = form?.baseStats ?? baseStats;
+      evalForm(fStats, form?.ability1, form?.ability2, form?.abilityHidden);
+    }
+  }
+
+  const pStats: number[] = [...(primaryFinalSpecies?.baseStats ?? defaultStats)];
+  const primaryHasDoubleAtk =
+    isHugeOrPurePowerAbilityId(primaryFinalSpecies?.ability1)
+    || isHugeOrPurePowerAbilityId(primaryFinalSpecies?.ability2)
+    || isHugeOrPurePowerAbilityId(primaryFinalSpecies?.abilityHidden);
+  if (primaryHasDoubleAtk) {
+    pStats[Stat.ATK] = (pStats[Stat.ATK] ?? 50) * 2;
+  }
+
+  return {
+    primaryFinalSpecies,
+    effectiveStats: pStats,
+    hasDualOffensiveForms: hasPhysBranch && hasSpecBranch,
+  };
+}
+
 function pickBestUnlockedAbilityIndex(abilityAttr: number, species: any, moveIds: MoveId[]): number {
+  const profile = analyzeFinalForms(species);
+  const evalSpecies = profile.primaryFinalSpecies ?? species;
   const slots: Array<{ idx: number; bit: number; abilityId: number | undefined }> = [
-    { idx: 0, bit: AbilityAttr.ABILITY_1, abilityId: species?.ability1 },
-    { idx: 1, bit: AbilityAttr.ABILITY_2, abilityId: species?.ability2 },
-    { idx: 2, bit: AbilityAttr.ABILITY_HIDDEN, abilityId: species?.abilityHidden },
+    { idx: 0, bit: AbilityAttr.ABILITY_1, abilityId: evalSpecies?.ability1 || species?.ability1 },
+    { idx: 1, bit: AbilityAttr.ABILITY_2, abilityId: evalSpecies?.ability2 || species?.ability2 },
+    { idx: 2, bit: AbilityAttr.ABILITY_HIDDEN, abilityId: evalSpecies?.abilityHidden || species?.abilityHidden },
   ];
 
-  const baseStats: number[] = species?.baseStats ?? [50, 50, 50, 50, 50, 50];
-  const baseAtk = baseStats[Stat.ATK] ?? 50;
-  const baseSpAtk = baseStats[Stat.SPATK] ?? 50;
+  const baseAtk = profile.effectiveStats[Stat.ATK] ?? 50;
+  const baseSpAtk = profile.effectiveStats[Stat.SPATK] ?? 50;
   const hasLowPowerMove = moveIds.some(mid => {
     const mv = allMoves[mid];
     return mv && mv.category !== MoveCategory.STATUS && (mv.power ?? 0) > 0 && (mv.power ?? 0) <= 60;
@@ -646,11 +752,12 @@ function pickBestUnlockedAbilityIndex(abilityAttr: number, species: any, moveIds
 
 /**
  * Compute optimal role weights across all 5 battle stats (ATK, DEF, SPATK, SPDEF, SPD)
- * and select the best unlocked Nature via `getNatureStatMultiplier`:
+ * using the species' FULL evolution & form-change profile (Final Evolution stats, Huge Power 2x, dual Mega/Form flips):
  * - Fast sweepers prioritize +SPD (Jolly/Timid) to secure 0-damage OHKOs
+ * - Dual-offensive / Mega-flipping mons (Starmie, Dragonite, Zygarde, Calyrex, Kyurem, Necrozma, Cosmog, Mewtwo, Charizard)
+ *   protect BOTH Atk and SpAtk -> naturally select Naive/Hasty (+SPD, -DEF/-SPDEF) instead of nerfing -ATK/-SPATK!
  * - Slow breakers prioritize +ATK/+SPATK (Adamant/Modest)
  * - Defensive walls prioritize +DEF/+SPDEF (Bold/Impish/Calm/Careful)
- * - Unused offensive stats get ~0 weight so dumping them (-ATK or -SPATK) is free!
  */
 function pickBestUnlockedNature(
   scene: BattleScene,
@@ -665,7 +772,8 @@ function pickBestUnlockedNature(
     return fallbackNature;
   }
 
-  const baseStats: number[] = species?.baseStats ?? [50, 50, 50, 50, 50, 50];
+  const profile = analyzeFinalForms(species);
+  const baseStats = profile.effectiveStats;
   const baseAtk = baseStats[Stat.ATK] ?? 50;
   const baseDef = baseStats[Stat.DEF] ?? 50;
   const baseSpAtk = baseStats[Stat.SPATK] ?? 50;
@@ -688,16 +796,42 @@ function pickBestUnlockedNature(
 
   const maxOff = Math.max(baseAtk, baseSpAtk);
   const maxDef = Math.max(baseDef, baseSpDef);
-  const isWall = maxDef >= maxOff + 15 || (physCount === 0 && specCount === 0);
-  const isPhysBias = physCount > specCount || (physCount === specCount && baseAtk >= baseSpAtk);
-  const isMixed = physCount > 0 && specCount > 0 && Math.abs(baseAtk - baseSpAtk) <= 15;
+  const isWall = !profile.hasDualOffensiveForms && (maxDef >= maxOff + 15 || (physCount === 0 && specCount === 0));
+  const isPhysBias =
+    baseAtk > baseSpAtk * 1.15 || (Math.abs(baseAtk - baseSpAtk) <= baseSpAtk * 0.15 && physCount >= specCount);
+  const isMixed =
+    profile.hasDualOffensiveForms || (physCount > 0 && specCount > 0 && Math.abs(baseAtk - baseSpAtk) <= 15);
+
+  const hasBeastBoost = [
+    profile.primaryFinalSpecies?.ability1,
+    profile.primaryFinalSpecies?.ability2,
+    profile.primaryFinalSpecies?.abilityHidden,
+  ].some(id => id && String(allAbilities[id]?.name ?? "").toLowerCase() === "beast boost");
 
   // Stat weights reflect marginal battle value of +10% / -10% on each stat
+  // Beast Boost mons (Pheromosa, Nihilego, Naganadel...) strongly prefer +ATK/+SPATK Nature so Beast Boost snowballs damage instead of SpDef/Speed!
+  const offPrimaryWeight = hasBeastBoost ? 1.55 : 1.0;
   const weights: Record<number, number> = {
-    [Stat.ATK]: isWall ? 0.15 : isMixed ? 0.85 : isPhysBias ? 1.0 : 0.05,
-    [Stat.SPATK]: isWall ? 0.15 : isMixed ? 0.85 : isPhysBias ? 0.05 : 1.0,
-    [Stat.DEF]: isWall ? (baseDef >= baseSpDef ? 1.15 : 0.85) : 0.45,
-    [Stat.SPDEF]: isWall ? (baseSpDef >= baseDef ? 1.15 : 0.85) : 0.45,
+    [Stat.ATK]: isWall
+      ? 0.15
+      : isMixed
+        ? hasBeastBoost && isPhysBias
+          ? 1.45
+          : 0.95
+        : isPhysBias
+          ? offPrimaryWeight
+          : 0.05,
+    [Stat.SPATK]: isWall
+      ? 0.15
+      : isMixed
+        ? hasBeastBoost && !isPhysBias
+          ? 1.45
+          : 0.95
+        : isPhysBias
+          ? 0.05
+          : offPrimaryWeight,
+    [Stat.DEF]: isWall ? (baseDef >= baseSpDef ? 1.15 : 0.85) : isMixed ? 0.35 : 0.45,
+    [Stat.SPDEF]: isWall ? (baseSpDef >= baseDef ? 1.15 : 0.85) : isMixed ? 0.35 : 0.45,
     // Speed is huge for fast/mid-fast sweepers (going first = 0-damage OHKO), low for slow tanks
     [Stat.SPD]: isWall ? 0.25 : baseSpd >= 85 ? 1.25 : baseSpd >= 70 ? 1.08 : baseSpd >= 55 ? 0.72 : 0.25,
   };

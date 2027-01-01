@@ -7,15 +7,24 @@ import { getTypeDamageMultiplier } from "#data/type";
 import { BerryType } from "#enums/berry-type";
 import { FormChangeItem } from "#enums/form-change-item";
 import { MoveCategory } from "#enums/move-category";
+import { MysteryEncounterOptionMode } from "#enums/mystery-encounter-option-mode";
+import { MysteryEncounterType } from "#enums/mystery-encounter-type";
 import { PokeballType } from "#enums/pokeball";
 import { PokemonType } from "#enums/pokemon-type";
 import { Stat } from "#enums/stat";
 import { StatusEffect } from "#enums/status-effect";
 import { UiMode } from "#enums/ui-mode";
 import type { PlayerPokemon } from "#field/pokemon";
-import { AttackTypeBoosterModifier, BerryModifier, PokemonHeldItemModifier } from "#modifiers/modifier";
+import {
+  AttackTypeBoosterModifier,
+  BerryModifier,
+  DoubleBattleChanceBoosterModifier,
+  HealShopCostModifier,
+  PokemonHeldItemModifier,
+} from "#modifiers/modifier";
 import { getPlayerShopModifierTypeOptionsForWave, type ModifierTypeOption } from "#modifiers/modifier-type";
 import { SHOP_OPTIONS_ROW_LIMIT } from "#ui/modifier-select-ui-handler";
+import { NumberHolder } from "#utils/common";
 import { getPokemonSpecies } from "#utils/pokemon-utils";
 import { executeAction } from "./action-executor";
 import { ACTION_RANGES } from "./protocol";
@@ -319,11 +328,21 @@ function canMonMegaEvolve(mon: PlayerPokemon | undefined): boolean {
   }
 }
 
+function hasHugeOrPurePower(mon: PlayerPokemon | undefined): boolean {
+  if (!mon) {
+    return false;
+  }
+  const ab1 = String(mon.getAbility?.()?.name ?? "").toLowerCase();
+  const ab2 = (mon as any)?.hasPassive?.() ? String((mon as any)?.getPassiveAbility?.()?.name ?? "").toLowerCase() : "";
+  return ab1 === "huge power" || ab1 === "pure power" || ab2 === "huge power" || ab2 === "pure power";
+}
+
 function isPhysicalCarryBuild(mon: PlayerPokemon | undefined): boolean {
   if (!mon) {
     return false;
   }
-  const atk = mon.stats?.[Stat.ATK] ?? 10;
+  const rawAtk = mon.stats?.[Stat.ATK] ?? 10;
+  const atk = hasHugeOrPurePower(mon) ? rawAtk * 2 : rawAtk;
   const spatk = mon.stats?.[Stat.SPATK] ?? 10;
   let physScore = atk > spatk * 1.1 ? 2 : 0;
   let specScore = spatk > atk * 1.1 ? 2 : 0;
@@ -353,7 +372,7 @@ function isPhysicalCarryBuild(mon: PlayerPokemon | undefined): boolean {
  * Execute a `SmartShopDecision`, supporting ALL 0..13 shop slots (Row 3 = 0..6, Row 2 = 7..13)
  * so Revive, Max Revive, and Sacred Ash at indices >= 6 are ALWAYS purchasable!
  */
-export function executeSmartShopDecision(scene: BattleScene, decision: SmartShopDecision): void {
+export function executeSmartShopDecision(scene: BattleScene, decision: SmartShopDecision): boolean {
   lastSelectedRewardItemId = (decision.itemId ?? "").toLowerCase();
   lastSelectedRewardStat = decision.vitaminStat;
   lastSelectedRewardMoveType = decision.boostMoveType;
@@ -365,11 +384,16 @@ export function executeSmartShopDecision(scene: BattleScene, decision: SmartShop
       const idx = decision.shopIndex;
       const rowCursor = idx < SHOP_OPTIONS_ROW_LIMIT ? 3 : 2;
       const cursor = idx < SHOP_OPTIONS_ROW_LIMIT ? idx : idx - SHOP_OPTIONS_ROW_LIMIT;
-      callback(rowCursor, cursor);
-      return;
+      // Note: SelectModifierPhase.selectShopModifierOption returns `false` on error OR when opening Party UI (cost !== -1),
+      // so check whether UI transitioned or money changed / phase progressed rather than trusting callback's boolean alone.
+      const prevMode = scene.ui?.mode;
+      const prevMoney = scene.money ?? 0;
+      const ret = callback(rowCursor, cursor);
+      return Boolean(ret || scene.ui?.mode !== prevMode || (scene.money ?? 0) !== prevMoney);
     }
   }
   executeAction(scene, decision.action);
+  return true;
 }
 
 /**
@@ -858,6 +882,7 @@ function scoreRewardItem(
   multiMoveLowPp = false,
   party: PlayerPokemon[] = [],
   preBossTopUp = false,
+  activeLureWaves = 0,
 ): number {
   const type = opt?.type as any;
   if (!type) {
@@ -975,17 +1000,60 @@ function scoreRewardItem(
 
   if (fcItem !== undefined) {
     const isCarryCompat = Boolean(carry && !carry.isFainted() && carry.isFormChangeItemCompatible?.(fcItem));
-    if (isCarryCompat) {
+    if (isCarryCompat && carry) {
       const carryIsPhys = isPhysicalCarryBuild(carry);
       const isMewtwonite = fcItem === FormChangeItem.MEWTWONITE_X || fcItem === FormChangeItem.MEWTWONITE_Y;
-      if (PHYSICAL_DUAL_MEGA_STONES.has(fcItem) && !carryIsPhys) {
+      let mismatchDualForm =
+        (PHYSICAL_DUAL_MEGA_STONES.has(fcItem) && !carryIsPhys)
+        || (SPECIAL_DUAL_MEGA_STONES.has(fcItem) && carryIsPhys);
+
+      // Universal multi-branch Form-Change check (Calyrex Ice/Shadow, Kyurem Black/White, Necrozma Dusk/Dawn, etc.)
+      if (!mismatchDualForm && !isMewtwonite && carry.species) {
+        try {
+          const curKey = carry.getFormKey?.() ?? "";
+          const changes = (speciesDataRegistry.getFormChanges(carry.species.speciesId) ?? []).filter(
+            fc => fc.preFormKey === curKey && fc.trigger?.hasTriggerType?.(SpeciesFormChangeItemTrigger),
+          );
+          if (changes.length >= 2) {
+            const getFormOffense = (evoKey: string): "phys" | "spec" | "mixed" => {
+              const f = (carry.species.forms ?? []).find((fm: any) => fm?.formKey === evoKey);
+              const stats: number[] = f?.baseStats ?? carry.species.baseStats ?? [50, 50, 50, 50, 50, 50];
+              const fAtk = stats[Stat.ATK] ?? 50;
+              const fSpAtk = stats[Stat.SPATK] ?? 50;
+              if (fAtk > fSpAtk * 1.15) {
+                return "phys";
+              }
+              if (fSpAtk > fAtk * 1.15) {
+                return "spec";
+              }
+              return "mixed";
+            };
+            const matchedFc = changes.find(fc => {
+              const trig = fc.findTrigger(SpeciesFormChangeItemTrigger) as SpeciesFormChangeItemTrigger | null;
+              return trig?.item === fcItem;
+            });
+            if (matchedFc) {
+              const targetOff = getFormOffense(matchedFc.evoFormKey);
+              const wantedOff = carryIsPhys ? "phys" : "spec";
+              const hasBetterBranch = changes.some(
+                fc => fc !== matchedFc && getFormOffense(fc.evoFormKey) === wantedOff,
+              );
+              if (targetOff !== "mixed" && targetOff !== wantedOff && hasBetterBranch) {
+                mismatchDualForm = true;
+              }
+            }
+          }
+        } catch {
+          // keep default
+        }
+      }
+
+      if (mismatchDualForm) {
         // Mewtwo keeps 154 SpA + 190 Atk adaptive Photon Geyser & +100 BST on Mega X -> still take (+80), prefer Mega Y (+120)!
-        // Other dual-Megas (Charizard X / Raichu X) lose SpAtk -> strictly skip (-120) to wait for Mega Y!
-        score += isMewtwonite ? 80 : -120;
-      } else if (SPECIAL_DUAL_MEGA_STONES.has(fcItem) && carryIsPhys) {
+        // Other dual-branch forms (Charizard X/Y, Calyrex Ice/Shadow, Kyurem Black/White, Necrozma Dusk/Dawn) -> wait for matching branch!
         score += isMewtwonite ? 80 : -120;
       } else {
-        // S++ Carry Mega Stone / Primal Orb / Rusted Sword / Ultra Necrozium Z!
+        // S++ Carry Mega Stone / Primal Orb / Rusted Sword / Ultra Necrozium Z / Matching Fusion Item!
         score += 120;
       }
     } else if (party.some(p => p && !p.isFainted() && p.isFormChangeItemCompatible?.(fcItem))) {
@@ -1241,8 +1309,28 @@ function scoreRewardItem(
   if (isVitamin) {
     const vStat: Stat | undefined = typeof type.stat === "number" ? (type.stat as Stat) : undefined;
     const carryIsPhys = isPhysicalCarryBuild(carry);
+    const carryAb1 = String(carry?.getAbility?.()?.name ?? "").toLowerCase();
+    const carryAb2 = (carry as any)?.hasPassive?.()
+      ? String((carry as any)?.getPassiveAbility?.()?.name ?? "").toLowerCase()
+      : "";
+    const carryHasBeastBoost = carryAb1 === "beast boost" || carryAb2 === "beast boost";
+    const mainOffStat = carryIsPhys ? Stat.ATK : Stat.SPATK;
+    const mainOffVal = carry?.stats?.[mainOffStat] ?? 10;
+
     if ((vStat === Stat.ATK && !carryIsPhys) || (vStat === Stat.SPATK && carryIsPhys)) {
       score += 14; // Wrong offensive Vitamin for Carry (routed to matching teammate)
+    } else if (carryHasBeastBoost && vStat === mainOffStat) {
+      // Push Pheromosa/Nihilego/Naganadel's offensive stat to #1 so Beast Boost always snowballs +1 Atk/SpAtk!
+      score += 62;
+    } else if (
+      carryHasBeastBoost
+      && vStat !== undefined
+      && vStat !== Stat.HP
+      && vStat !== mainOffStat
+      && (carry?.stats?.[vStat] ?? 0) >= mainOffVal * 0.88
+    ) {
+      // Avoid pushing Speed/SpDef/Def above Atk/SpAtk on a Beast Boost Carry!
+      score += 5;
     } else {
       score += 44; // Matches Carry's offensive stat or HP/Def/SpDef/Spd!
     }
@@ -1324,9 +1412,29 @@ function scoreRewardItem(
     score += carryHasLowMaxPpNuke ? 65 : 26;
   }
 
-  // Low-priority temporary filler (keep Lures viable early/mid <W165 for extra EXP & Shiny/catch double battles, penalize late W165+!)
+  // Duration- & active-aware Lure scoring:
+  // - Lure (10w), Super Lure (15w), Max Lure (30w) are great early/mid (<W165) when NO Lure is active for extra EXP & catches,
+  // - Penalize stacking when an active Lure still has >=5 waves left, or when duration spills into E4/Boss waves (W181+)!
   if (text.includes("lure")) {
-    score += wave >= 165 ? -35 : -12;
+    const lureDuration =
+      text.includes("max_lure") || text.includes("max lure")
+        ? 30
+        : text.includes("super_lure") || text.includes("super lure")
+          ? 15
+          : 10;
+    const usefulWildWaves = Math.max(0, 180 - wave);
+    const effectiveCoverage = Math.min(lureDuration, usefulWildWaves) / lureDuration;
+    if (wave >= 175) {
+      score -= 45;
+    } else if (activeLureWaves >= 5) {
+      score -= 28;
+    } else if (wave >= 165) {
+      score -= 35;
+    } else if (effectiveCoverage >= 0.7) {
+      score -= 6;
+    } else {
+      score -= 20;
+    }
   } else if (text.includes("dire_hit") || text.includes("guard_spec") || text.includes("x_accuracy")) {
     score -= 12;
   } else if (text.includes("berry")) {
@@ -1343,6 +1451,215 @@ function scoreRewardItem(
  * 2) Buy Potion / Full Restore in Shop if any alive teammate is injured (<60% HP) or lead <70% HP.
  * 3) Otherwise pick the highest-value Free Reward (respecting rarity, permanent items, Rare Candy, heals).
  */
+export interface GtsTrashItemCandidate {
+  partyIndex: number;
+  itemName: string;
+  score: number;
+}
+
+/**
+ * Find the best strictly-unneeded transferable held item to trade in Global Trade System Option 2 (+1 Tier upgrade!).
+ * Returns `null` if every held item is valuable (never risks trading away Carry's Leftovers/Multi Lens/good Soul Dew/etc.).
+ */
+export function findBestGtsTrashItem(scene: BattleScene): GtsTrashItemCandidate | null {
+  const party = scene.getPlayerParty?.() ?? [];
+  if (party.length === 0) {
+    return null;
+  }
+  const wave = scene.currentBattle?.waveIndex ?? 1;
+  const carryIdx = findPrimaryCarryIndex(party);
+  const carry = party[carryIdx] ?? party[0];
+  const anyOrbSynergy = party.some(p => p && !p.isFainted() && hasStatusOrbSynergy(p));
+  const anyWeatherTerrain = party.some(p => p && !p.isFainted() && hasWeatherOrTerrainSetter(p));
+
+  let best: GtsTrashItemCandidate | null = null;
+  for (let i = 0; i < party.length; i++) {
+    const mon = party[i];
+    if (!mon) {
+      continue;
+    }
+    const isCarry = i === carryIdx;
+    const heldItems = (mon.getHeldItems?.() ?? []).filter((m: any) => m?.isTransferable);
+    for (const mod of heldItems) {
+      const idLower = `${String((mod.type as any)?.id ?? "")} ${String(mod.type?.name ?? "")}`.toLowerCase();
+      let trashScore = -1;
+
+      // Rogue -> Master Tier upgrades!
+      if (idLower.includes("golden_egg") || idLower.includes("golden egg")) {
+        if (wave >= 165) {
+          trashScore = 120; // Late-game EXP irrelevant -> free Master Tier item!
+        }
+      } else if (idLower.includes("soul_dew") || idLower.includes("soul dew")) {
+        if (
+          evaluateNatureForCarry((mon as any).nature, mon) <= 0
+          && (!isCarry || evaluateNatureForCarry((carry as any).nature, carry) <= 0)
+        ) {
+          trashScore = 110; // Bad/neutral Nature Soul Dew -> free Master Tier item!
+        }
+      } else if (idLower.includes("lucky_egg") || idLower.includes("lucky egg")) {
+        if (wave >= 175) {
+          trashScore = 95; // Ultra -> Rogue Tier!
+        }
+      } else if (
+        (idLower.includes("toxic_orb")
+          || idLower.includes("toxic orb")
+          || idLower.includes("flame_orb")
+          || idLower.includes("flame orb"))
+        && !anyOrbSynergy
+      ) {
+        trashScore = 90; // Useless status orb -> Rogue Tier!
+      } else if ((idLower.includes("mystical_rock") || idLower.includes("mystical rock")) && !anyWeatherTerrain) {
+        trashScore = 80;
+      } else if ((idLower.includes("soothe_bell") || idLower.includes("soothe bell")) && wave >= 140) {
+        trashScore = 70;
+      } else if (mod instanceof AttackTypeBoosterModifier) {
+        const mt = (mod as any).moveType as PokemonType | undefined;
+        if (
+          mt !== undefined
+          && !monHasDamagingMoveOfType(carry, mt)
+          && (!monHasDamagingMoveOfType(mon, mt) || !isCarry)
+        ) {
+          trashScore = 65; // Off-type booster -> +1 Tier upgrade!
+        }
+      } else if (mod instanceof BerryModifier && !isCarry) {
+        // Bench berries (non-Sitrus/Lum/Leppa, or any bench berry after W140) -> Great -> Ultra upgrade!
+        const isCoreBerry =
+          mod.berryType === BerryType.SITRUS || mod.berryType === BerryType.LUM || mod.berryType === BerryType.LEPPA;
+        if (!isCoreBerry || wave >= 140) {
+          trashScore = 40;
+        }
+      }
+
+      if (trashScore > 0 && (!best || trashScore > best.score)) {
+        best = {
+          partyIndex: i,
+          itemName: String(mod.type?.name ?? ""),
+          score: trashScore,
+        };
+      }
+    }
+  }
+  return best;
+}
+
+export function pickBestMysteryEncounterOptionIndex(scene: BattleScene, options: any[], meetsReqs?: boolean[]): number {
+  if (!Array.isArray(options) || options.length === 0) {
+    return 0;
+  }
+  const isEnabled = (idx: number): boolean => {
+    if (idx < 0 || idx >= options.length) {
+      return false;
+    }
+    const opt = options[idx];
+    const reqOk = meetsReqs ? Boolean(meetsReqs[idx]) : true;
+    const isDisabledMode =
+      opt?.optionMode === MysteryEncounterOptionMode.DISABLED_OR_DEFAULT
+      || opt?.optionMode === MysteryEncounterOptionMode.DISABLED_OR_SPECIAL;
+    return reqOk || !isDisabledMode;
+  };
+  const pickFirstEnabled = (preferred: number[]): number => {
+    for (const idx of preferred) {
+      if (isEnabled(idx)) {
+        return idx;
+      }
+    }
+    for (let i = 0; i < options.length; i++) {
+      if (isEnabled(i)) {
+        return i;
+      }
+    }
+    return 0;
+  };
+
+  const encounterType = scene.currentBattle?.mysteryEncounter?.encounterType as MysteryEncounterType | undefined;
+  const party = scene.getPlayerParty?.() ?? [];
+  const aliveMons = party.filter(p => p && !p.isFainted());
+  const carryIdx = findPrimaryCarryIndex(party);
+  const carry = party[carryIdx] ?? aliveMons[0];
+  const carryHpRatio = carry && !carry.isFainted() ? Math.max(0, carry.hp) / Math.max(1, carry.getMaxHp?.() ?? 1) : 0;
+  const avgHpRatio =
+    aliveMons.length > 0
+      ? aliveMons.reduce(
+          (acc, p) => acc + Math.max(0, p.hp) / Math.max(1, p.getMaxHp?.() ?? p.stats?.[Stat.HP] ?? 1),
+          0,
+        ) / aliveMons.length
+      : 0;
+  const teamHealthy = aliveMons.length >= Math.min(3, party.length) && carryHpRatio >= 0.7 && avgHpRatio >= 0.65;
+  const wave = scene.currentBattle?.waveIndex ?? 1;
+  const money = scene.money ?? 0;
+
+  switch (encounterType) {
+    // NEVER Option 0 (loses strongest Carry!): Extort if eligible, else Leave!
+    case MysteryEncounterType.AN_OFFER_YOU_CANT_REFUSE:
+      return pickFirstEnabled([1, 2]);
+    // NEVER Option 0 (transforms entire team into random mons!): Battle (1) if healthy, else Leave (2)!
+    case MysteryEncounterType.WEIRD_DREAM:
+      return pickFirstEnabled(teamHealthy ? [1, 2] : [2, 1]);
+    // NEVER Option 0 (sacrifices random party member!): ALWAYS Refuse (1)!
+    case MysteryEncounterType.DARK_DEAL:
+      return pickFirstEnabled([1]);
+    // Trade a strictly-unneeded held item (Option 2 -> +1 Tier upgrade!) if we have one, else Leave (3)!
+    case MysteryEncounterType.GLOBAL_TRADE_SYSTEM:
+      return pickFirstEnabled(findBestGtsTrashItem(scene) ? [2, 3] : [3]);
+    // NEVER Option 1 (2.5x Black Sludge shop cost!): Battle Garbodor (0) for Leftovers/Shell Bell!
+    case MysteryEncounterType.TRASH_TO_TREASURE:
+      return pickFirstEnabled([0, 1]);
+    // Free Full Heal + Egg (1) beats Brutal Battle (0) with zero wipe risk!
+    case MysteryEncounterType.A_TRAINERS_TEST:
+      return pickFirstEnabled([1, 0]);
+    // Free Full Heal + Rarer Candy (1) beats 5-Trainer Brutal Gauntlet (0)!
+    case MysteryEncounterType.THE_WINSTRATE_CHALLENGE:
+      return pickFirstEnabled([1, 0]);
+    // NEVER Cheap Deal (0) with side effects: Pricey 2x Vitamins (1) if eligible, else Leave (2)!
+    case MysteryEncounterType.SHADY_VITAMIN_DEALER:
+      return pickFirstEnabled([1, 2]);
+    // Late game (>=W140): X-Item Counter (2); early/mid: Vitamin Counter (1)!
+    case MysteryEncounterType.DEPARTMENT_STORE_SALE:
+      return pickFirstEnabled(wave >= 140 ? [2, 1, 0, 3] : [1, 2, 0, 3]);
+    // Match Carry's Physical (0) vs Special (1) build!
+    case MysteryEncounterType.FIELD_TRIP:
+      return pickFirstEnabled(isPhysicalCarryBuild(carry) ? [0, 1, 2] : [1, 0, 2]);
+    // Avoid ruining Carry's Ability (0) or Typing (2) -> Remain Unprovoked (1)!
+    case MysteryEncounterType.CLOWNING_AROUND:
+      return pickFirstEnabled([1, 0, 2]);
+    // Free Held Item via Fire-resistant teammate (2) if eligible, else Battle (0) if healthy!
+    case MysteryEncounterType.FIERY_FALLOUT:
+      return pickFirstEnabled(teamHealthy ? [2, 0, 1] : [2, 1, 0]);
+    // Full Party Recover (1) if injured, else Steal Item (2) or Battle (0)!
+    case MysteryEncounterType.SLUMBERING_SNORLAX:
+      return pickFirstEnabled(teamHealthy ? [2, 0, 1] : [1, 2, 0]);
+    // Open Chest (0) only when healthy enough to survive trap battle, else Leave (1)!
+    case MysteryEncounterType.MYSTERIOUS_CHEST:
+      return pickFirstEnabled(teamHealthy ? [0, 1] : [1, 0]);
+    // Predictable Battle + Special Rewards (1) beats chaotic RNG Approach (0)!
+    case MysteryEncounterType.THE_STRONG_STUFF:
+      return pickFirstEnabled(teamHealthy ? [1, 0] : [0, 1]);
+    // Light Training (0) for +2 permanent IVs when healthy, else Leave (3)!
+    case MysteryEncounterType.TRAINING_SESSION:
+      return pickFirstEnabled(teamHealthy ? [0, 3] : [3, 0]);
+    // Save cash in late game (>=W150) or when low on cash
+    case MysteryEncounterType.FUN_AND_GAMES:
+    case MysteryEncounterType.SAFARI_ZONE:
+    case MysteryEncounterType.THE_POKEMON_SALESMAN:
+      return pickFirstEnabled(wave >= 150 || money < 15000 ? [1, 0] : [0, 1]);
+    // Pick the offered mon matching our Primary Carry (or highest-BST/level offered option)
+    case MysteryEncounterType.THE_EXPERT_POKEMON_BREEDER: {
+      const carryName = String(carry?.name ?? "").toLowerCase();
+      if (carryName) {
+        for (let i = 0; i < options.length; i++) {
+          const lbl = String(options[i]?.dialogue?.buttonLabel ?? "").toLowerCase();
+          if (isEnabled(i) && lbl.includes(carryName)) {
+            return i;
+          }
+        }
+      }
+      return pickFirstEnabled([0, 1, 2]);
+    }
+    default:
+      return pickFirstEnabled([0, 1, 2, 3]);
+  }
+}
+
 export function pickSmartShopAction(
   scene: BattleScene,
   rewardOptions: ModifierTypeOption[],
@@ -1355,9 +1672,21 @@ export function pickSmartShopAction(
   const party = scene.getPlayerParty?.() ?? [];
   const money = scene.money ?? 0;
   const battle = scene.currentBattle;
-  const shopOpts = battle
+  const rawShopOpts = battle
     ? getPlayerShopModifierTypeOptionsForWave(battle.waveIndex, scene.getWaveMoneyAmount?.(1) ?? 0)
     : [];
+  // Apply HealShopCostModifier (e.g. 2.5x Black Sludge from Trash to Treasure) so affordability matches SelectModifierPhase!
+  const shopOpts = rawShopOpts.map(opt => {
+    if (!opt || typeof opt.cost !== "number") {
+      return opt;
+    }
+    const costHolder = new NumberHolder(opt.cost);
+    scene.applyModifier?.(HealShopCostModifier, true, costHolder);
+    return { ...opt, cost: costHolder.value } as ModifierTypeOption;
+  });
+  const activeLures = (scene.getModifiers?.(DoubleBattleChanceBoosterModifier)
+    ?? []) as DoubleBattleChanceBoosterModifier[];
+  const activeLureWaves = activeLures.reduce((mx, m) => Math.max(mx, m.getBattleCount?.() ?? 0), 0);
 
   const faintedCount = party.filter(p => p && p.isFainted()).length;
   const aliveMons = party.filter(p => p && !p.isFainted());
@@ -1684,6 +2013,7 @@ export function pickSmartShopAction(
       ppNeed.multiMoveLow,
       party,
       ppNeed.preBossTopUp,
+      activeLureWaves,
     );
     if (score > bestScore) {
       bestScore = score;

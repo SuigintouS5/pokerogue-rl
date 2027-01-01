@@ -4,6 +4,7 @@ import { settings } from "#app/global-settings-manager";
 import { BattleStyle } from "#enums/battle-style";
 import { Button } from "#enums/buttons";
 import { GameModes } from "#enums/game-modes";
+import { MysteryEncounterType } from "#enums/mystery-encounter-type";
 import { PartyUiMode } from "#enums/party-ui-mode";
 import { SpeciesId } from "#enums/species-id";
 import { UiMode } from "#enums/ui-mode";
@@ -32,8 +33,10 @@ import {
 import { ACTION_COUNT, ACTION_RANGES, type RlRequest, type RlResetRequest, type RlStepResponse } from "./protocol";
 import {
   executeSmartShopDecision,
+  findBestGtsTrashItem,
   pickBestBiomeOptionIndex,
   pickBestMoveIndexForModifier,
+  pickBestMysteryEncounterOptionIndex,
   pickBestPartyTargetForItem,
   pickSmartShopAction,
   pickWeakestPartySlotToRelease,
@@ -265,6 +268,60 @@ class HeadlessPokeRogueSession {
     if (mode === UiMode.TARGET_SELECT || phaseName === "SelectTargetPhase") {
       ui.processInput(Button.ACTION);
       return true;
+    }
+
+    // Smart Mystery Encounter option selection (avoids trap Option 0s like Weird Dream / Dark Deal / GTS / An Offer You Can't Refuse / Black Sludge!)
+    if (phaseName === "MysteryEncounterPhase" && mode === UiMode.MYSTERY_ENCOUNTER) {
+      const meHandler = ui.handlers[UiMode.MYSTERY_ENCOUNTER] as any;
+      const options = meHandler?.encounterOptions ?? scene.currentBattle?.mysteryEncounter?.options ?? [];
+      const meetsReqs = meHandler?.optionsMeetsReqs as boolean[] | undefined;
+      if (Array.isArray(options) && options.length > 0 && typeof (phase as any).handleOptionSelect === "function") {
+        const bestIdx = pickBestMysteryEncounterOptionIndex(scene, options, meetsReqs);
+        (phase as any).handleOptionSelect(options[bestIdx], bestIdx);
+        return true;
+      }
+    }
+
+    // Mystery Encounter secondary PARTY / OPTION_SELECT (e.g. GTS Option 2 trash-item trade, Vitamin Dealer, Training Session)
+    if (phaseName === "MysteryEncounterPhase" && mode === UiMode.PARTY) {
+      const partyHandler = ui.handlers[UiMode.PARTY] as any;
+      if (typeof partyHandler?.selectCallback === "function") {
+        const encType = scene.currentBattle?.mysteryEncounter?.encounterType;
+        const cb = partyHandler.selectCallback;
+        partyHandler.selectCallback = null;
+        if (encType === MysteryEncounterType.GLOBAL_TRADE_SYSTEM) {
+          const trash = findBestGtsTrashItem(scene);
+          if (trash) {
+            cb(trash.partyIndex, PartyOption.APPLY);
+            return true;
+          }
+          cb(6, PartyOption.CANCEL);
+          return true;
+        }
+        const party = scene.getPlayerParty();
+        const filter = partyHandler?.selectFilter ?? partyHandler?.pokemonFilter;
+        const bestIdx = pickBestPartyTargetForItem(party, filter);
+        cb(bestIdx >= 0 ? bestIdx : 6, bestIdx >= 0 ? PartyOption.APPLY : PartyOption.CANCEL);
+        return true;
+      }
+    }
+
+    if (
+      phaseName === "MysteryEncounterPhase"
+      && mode === UiMode.OPTION_SELECT
+      && scene.currentBattle?.mysteryEncounter?.encounterType === MysteryEncounterType.GLOBAL_TRADE_SYSTEM
+    ) {
+      const optHandler = ui.handlers[UiMode.OPTION_SELECT] as any;
+      const options = optHandler?.config?.options as Array<{ label?: string; handler?: () => boolean }> | undefined;
+      const trash = findBestGtsTrashItem(scene);
+      if (Array.isArray(options) && options.length > 0 && trash) {
+        const targetLower = trash.itemName.toLowerCase();
+        const matched = options.find(o => String(o?.label ?? "").toLowerCase() === targetLower);
+        if (typeof matched?.handler === "function") {
+          matched.handler();
+          return true;
+        }
+      }
     }
 
     // Smart Biome Routing when Map opens SelectBiomePhase OPTION_SELECT
@@ -561,14 +618,17 @@ class HeadlessPokeRogueSession {
                 label: "Fallback reward",
               }
             : pickSmartShopAction(scene, rewardOptions, this.shopPurchasesThisWave, 2);
-        if (
+        const isShopPurchase =
           pick.shopIndex !== undefined
-          || (pick.action >= ACTION_RANGES.SHOP_START && pick.action < ACTION_RANGES.REROLL)
-        ) {
-          this.shopPurchasesThisWave++;
-        }
+          || (pick.action >= ACTION_RANGES.SHOP_START && pick.action < ACTION_RANGES.REROLL);
         try {
-          executeSmartShopDecision(scene, pick);
+          const ok = executeSmartShopDecision(scene, pick);
+          if (isShopPurchase && ok) {
+            this.shopPurchasesThisWave++;
+          } else if (isShopPurchase && !ok) {
+            // Purchase rejected (e.g. insufficient cash or ineligible target) -> stop retrying shop items on this wave
+            this.shopPurchasesThisWave = 99;
+          }
         } catch {
           activePhase.end();
         }
