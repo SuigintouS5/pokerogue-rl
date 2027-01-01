@@ -676,9 +676,114 @@ export function scoreMoveForLearnset(mon: PlayerPokemon, move: any, existingMove
       ? atk / Math.max(1, (atk + spatk) / 2)
       : spatk / Math.max(1, (atk + spatk) / 2);
 
+  const abLower = String(mon.getAbility?.()?.name ?? "").toLowerCase();
+  const hasNoRecoil = abLower === "rock head" || abLower === "magic guard";
+  const hasSkillLink = abLower === "skill link";
+
+  const MULTI_HIT_2 = new Set([
+    "dragon darts",
+    "double iron bash",
+    "tachyon cutter",
+    "dual wingbeat",
+    "dual chop",
+    "twin beam",
+    "gear grind",
+    "bonemerang",
+    "double hit",
+    "double kick",
+    "twineedle",
+  ]);
+  const MULTI_HIT_2_TO_5 = new Set([
+    "icicle spear",
+    "rock blast",
+    "bullet seed",
+    "scale shot",
+    "pin missile",
+    "water shuriken",
+    "bone rush",
+    "tail slap",
+    "arm thrust",
+  ]);
+  const ALWAYS_CRIT_LEARN = new Set(["flower trick", "wicked blow", "frost breath", "storm throw", "zippy zap"]);
+  const DRAIN_LEARN = new Set([
+    "bitter blade",
+    "drain punch",
+    "horn leech",
+    "matcha gotcha",
+    "giga drain",
+    "parabolic charge",
+    "bouncy bubble",
+    "draining kiss",
+    "leech life",
+    "mega drain",
+    "absorb",
+  ]);
+  const RECOIL_33_LEARN = new Set([
+    "flare blitz",
+    "brave bird",
+    "wood hammer",
+    "double-edge",
+    "wave crash",
+    "volt tackle",
+    "wild charge",
+    "take down",
+    "submission",
+    "head charge",
+  ]);
+  const RECOIL_50_LEARN = new Set(["head smash", "light of ruin", "chloroblast", "steel beam"]);
+  const DEF_DROP_LEARN = new Set([
+    "close combat",
+    "superpower",
+    "headlong rush",
+    "dragon ascent",
+    "armor cannon",
+    "v-create",
+    "hyperspace fury",
+    "clanging scales",
+  ]);
+
   const getMoveEffPower = (mv: any): number => {
     const mn = String(mv?.name ?? "").toLowerCase();
     let p = mv?.power ?? 0;
+    // Multi-hit moves: scale by real total hits + Boss-shield/Sturdy-breaking bonus!
+    if (mn === "surging strikes") {
+      p *= 4.8; // 25 x 3 hits x 1.5 always-crit + Boss shield break!
+    } else if (mn === "triple axel") {
+      p *= 5.5; // 20 + 40 + 60 = 120 BP
+    } else if (mn === "triple dive") {
+      p *= 3.15; // 30 x 3 = 90 BP + shield break
+    } else if (mn === "population bomb") {
+      p *= 6.5;
+    } else if (MULTI_HIT_2.has(mn)) {
+      p *= 2.15; // 2 hits (e.g. Dragon Darts 50x2 = 100 BP) + breaks Boss shields/Sturdy!
+    } else if (MULTI_HIT_2_TO_5.has(mn)) {
+      p *= hasSkillLink ? 5.2 : 3.2; // 3.1 avg hits (5 hits with Skill Link) + shield break
+    }
+    if (ALWAYS_CRIT_LEARN.has(mn)) {
+      p *= 1.45;
+    }
+    // Signature SE-boost moves (Collision Course, Electro Drift: 1.33x on Super Effective, zero drawbacks!)
+    if (mn === "collision course" || mn === "electro drift") {
+      p *= 1.15;
+    }
+    // Drain-healing moves (Bitter Blade, Drain Punch, Oblivion Wing...) sustain Carry across 6v6 Boss gauntlets!
+    if (mn === "oblivion wing") {
+      p *= 1.38;
+    } else if (DRAIN_LEARN.has(mn)) {
+      p *= 1.3;
+    }
+    // Recoil moves (Flare Blitz, Brave Bird, Wood Hammer, Head Smash) chip down Carry unless Rock Head / Magic Guard!
+    if (!hasNoRecoil) {
+      if (RECOIL_50_LEARN.has(mn)) {
+        p *= 0.68;
+      } else if (RECOIL_33_LEARN.has(mn)) {
+        p *= 0.78;
+      }
+    }
+    // Defense-dropping moves (Close Combat, Superpower, Headlong Rush): slightly below clean 100-BP signatures!
+    if (DEF_DROP_LEARN.has(mn)) {
+      p *= 0.85;
+    }
     // Recharge/2-turn moves (Hyper Beam, Giga Impact, Solar Beam) halve DPS and give Trainers a free KO turn!
     if (RECHARGE_OR_CHARGE_MOVES.has(mn)) {
       p *= 0.55;
