@@ -64,6 +64,20 @@ interface SimMon {
   reviverSeed: boolean;
   sitrusBerries: number;
   lumBerries: number;
+  enigmaBerries: number;
+  leppaBerries: number;
+  liechiBerries: number;
+  ganlonBerries: number;
+  petayaBerries: number;
+  apicotBerries: number;
+  salacBerries: number;
+  lansatBerries: number;
+  starfBerries: number;
+  hasToxicOrb: boolean;
+  hasFlameOrb: boolean;
+  taunted: boolean;
+  substituteHp: number;
+  perishTurns: number;
   soulDewStacks: number;
   critBoost: number;
   hasItem: boolean;
@@ -80,6 +94,14 @@ interface SimState {
   weather: WeatherType;
   terrain: TerrainType;
   trickRoom: boolean;
+  playerReflect: boolean;
+  playerLightScreen: boolean;
+  playerTailwind: boolean;
+  enemyTailwind: boolean;
+  playerStickyWeb: boolean;
+  enemyStickyWeb: boolean;
+  playerToxicSpikes: number;
+  enemyToxicSpikes: number;
   enemyReflect: boolean;
   enemyLightScreen: boolean;
   enemyStealthRock: boolean;
@@ -963,8 +985,18 @@ function cloneState(s: SimState): SimState {
     weather: s.weather,
     terrain: s.terrain,
     trickRoom: s.trickRoom,
+    playerReflect: s.playerReflect,
+    playerLightScreen: s.playerLightScreen,
+    playerTailwind: s.playerTailwind,
+    enemyTailwind: s.enemyTailwind,
+    playerStickyWeb: s.playerStickyWeb,
+    enemyStickyWeb: s.enemyStickyWeb,
+    playerToxicSpikes: s.playerToxicSpikes,
+    enemyToxicSpikes: s.enemyToxicSpikes,
     enemyReflect: s.enemyReflect,
     enemyLightScreen: s.enemyLightScreen,
+    enemyStealthRock: s.enemyStealthRock,
+    enemySpikes: s.enemySpikes,
     turns: s.turns,
     ppSpent: s.ppSpent,
   };
@@ -1046,6 +1078,21 @@ function snapshotMon(
   let reviverSeed = false;
   let sitrusBerries = 0;
   let lumBerries = 0;
+  let enigmaBerries = 0;
+  let leppaBerries = 0;
+  let liechiBerries = 0;
+  let ganlonBerries = 0;
+  let petayaBerries = 0;
+  let apicotBerries = 0;
+  let salacBerries = 0;
+  let lansatBerries = 0;
+  let starfBerries = 0;
+  let hasToxicOrb = false;
+  let hasFlameOrb = false;
+  let evioliteMult = 1;
+  let speciesAtkMult = 1;
+  let speciesSpAtkMult = 1;
+  let speciesSpDefMult = 1;
   let soulDewStacks = 0;
   let scopeLensStacks = 0;
   let hasAirBalloon = false;
@@ -1067,10 +1114,40 @@ function snapshotMon(
     const stacks = Math.max(1, mod.getStackCount?.() ?? (mod as any).stackCount ?? 1);
     const idLower = String((mod.type as any)?.id ?? "").toLowerCase();
     if (mod instanceof BerryModifier) {
-      if (mod.berryType === BerryType.SITRUS) {
-        sitrusBerries += stacks;
-      } else if (mod.berryType === BerryType.LUM) {
-        lumBerries += stacks;
+      switch (mod.berryType) {
+        case BerryType.SITRUS:
+          sitrusBerries += stacks;
+          break;
+        case BerryType.LUM:
+          lumBerries += stacks;
+          break;
+        case BerryType.ENIGMA:
+          enigmaBerries += stacks;
+          break;
+        case BerryType.LEPPA:
+          leppaBerries += stacks;
+          break;
+        case BerryType.LIECHI:
+          liechiBerries += stacks;
+          break;
+        case BerryType.GANLON:
+          ganlonBerries += stacks;
+          break;
+        case BerryType.PETAYA:
+          petayaBerries += stacks;
+          break;
+        case BerryType.APICOT:
+          apicotBerries += stacks;
+          break;
+        case BerryType.SALAC:
+          salacBerries += stacks;
+          break;
+        case BerryType.LANSAT:
+          lansatBerries += stacks;
+          break;
+        case BerryType.STARF:
+          starfBerries += stacks;
+          break;
       }
     } else if (mod instanceof TurnHealModifier || idLower.includes("leftovers")) {
       leftoversStacks += stacks;
@@ -1093,8 +1170,29 @@ function snapshotMon(
       soulDewStacks += stacks;
     } else if (idLower.includes("scope_lens") || idLower.includes("razor_claw")) {
       scopeLensStacks += stacks;
+    } else if (idLower.includes("toxic_orb")) {
+      hasToxicOrb = true;
+    } else if (idLower.includes("flame_orb")) {
+      hasFlameOrb = true;
+    } else if (idLower.includes("eviolite")) {
+      evioliteMult = 1.5;
+    } else if (idLower.includes("light_ball")) {
+      speciesAtkMult = 2;
+      speciesSpAtkMult = 2;
+    } else if (idLower.includes("thick_club")) {
+      speciesAtkMult = 2;
+    } else if (idLower.includes("deep_sea_tooth")) {
+      speciesSpAtkMult = 2;
+    } else if (idLower.includes("deep_sea_scale")) {
+      speciesSpDefMult = 2;
     }
   }
+
+  const taunted = Boolean((mon as any).getTag?.(BattlerTagType.TAUNT));
+  const subTag = (mon as any).getTag?.(BattlerTagType.SUBSTITUTE) as any;
+  const substituteHp = subTag ? Math.max(1, Number(subTag.hp ?? Math.floor(maxHp * 0.25))) : 0;
+  const perishTag = (mon as any).getTag?.(BattlerTagType.PERISH_SONG) as any;
+  const perishTurns = perishTag ? Math.max(1, Number(perishTag.turnCount ?? 3)) : 0;
 
   const disguiseIntact =
     (ability === "disguise" || passiveAbility === "disguise" || ability === "ice face" || passiveAbility === "ice face")
@@ -1125,10 +1223,10 @@ function snapshotMon(
     bossSegmentIndex,
     stats: [
       mon.stats?.[Stat.HP] ?? maxHp,
-      mon.stats?.[Stat.ATK] ?? 10,
-      mon.stats?.[Stat.DEF] ?? 10,
-      mon.stats?.[Stat.SPATK] ?? 10,
-      mon.stats?.[Stat.SPDEF] ?? 10,
+      Math.floor((mon.stats?.[Stat.ATK] ?? 10) * speciesAtkMult),
+      Math.floor((mon.stats?.[Stat.DEF] ?? 10) * evioliteMult),
+      Math.floor((mon.stats?.[Stat.SPATK] ?? 10) * speciesSpAtkMult),
+      Math.floor((mon.stats?.[Stat.SPDEF] ?? 10) * evioliteMult * speciesSpDefMult),
       mon.stats?.[Stat.SPD] ?? 10,
     ],
     stages: [
@@ -1153,6 +1251,20 @@ function snapshotMon(
     reviverSeed,
     sitrusBerries,
     lumBerries,
+    enigmaBerries,
+    leppaBerries,
+    liechiBerries,
+    ganlonBerries,
+    petayaBerries,
+    apicotBerries,
+    salacBerries,
+    lansatBerries,
+    starfBerries,
+    hasToxicOrb,
+    hasFlameOrb,
+    taunted,
+    substituteHp,
+    perishTurns,
     soulDewStacks,
     critBoost: scopeLensStacks + ((mon as any).getTag?.(BattlerTagType.CRIT_BOOST) ? 2 : 0),
     hasItem,
@@ -1164,12 +1276,28 @@ function snapshotMon(
 
 function readArenaFlags(scene: BattleScene): {
   trickRoom: boolean;
+  playerReflect: boolean;
+  playerLightScreen: boolean;
+  playerTailwind: boolean;
+  enemyTailwind: boolean;
+  playerStickyWeb: boolean;
+  enemyStickyWeb: boolean;
+  playerToxicSpikes: number;
+  enemyToxicSpikes: number;
   enemyReflect: boolean;
   enemyLightScreen: boolean;
   enemyStealthRock: boolean;
   enemySpikes: number;
 } {
   let trickRoom = false;
+  let playerReflect = false;
+  let playerLightScreen = false;
+  let playerTailwind = false;
+  let enemyTailwind = false;
+  let playerStickyWeb = false;
+  let enemyStickyWeb = false;
+  let playerToxicSpikes = 0;
+  let enemyToxicSpikes = 0;
   let enemyReflect = false;
   let enemyLightScreen = false;
   let enemyStealthRock = false;
@@ -1177,23 +1305,70 @@ function readArenaFlags(scene: BattleScene): {
   const tags: any[] = (scene.arena as any)?.tags ?? [];
   for (const tag of tags) {
     const tName = String(tag?.tagType ?? tag?.constructor?.name ?? "").toLowerCase();
+    const isPlayerSide = tag?.side === 0 || tag?.side === "player";
     const isEnemySide = tag?.side === 1 || tag?.side === "enemy" || tag?.side === undefined;
     if (tName.includes("trick_room") || tName.includes("trickroom")) {
       trickRoom = true;
-    } else if (isEnemySide && (tName.includes("aurora_veil") || tName.includes("auroraveil"))) {
-      enemyReflect = true;
-      enemyLightScreen = true;
-    } else if (isEnemySide && tName.includes("reflect")) {
-      enemyReflect = true;
-    } else if (isEnemySide && (tName.includes("light_screen") || tName.includes("lightscreen"))) {
-      enemyLightScreen = true;
+    } else if (tName.includes("tailwind")) {
+      if (isPlayerSide) {
+        playerTailwind = true;
+      } else {
+        enemyTailwind = true;
+      }
+    } else if (tName.includes("aurora_veil") || tName.includes("auroraveil")) {
+      if (isPlayerSide) {
+        playerReflect = true;
+        playerLightScreen = true;
+      } else {
+        enemyReflect = true;
+        enemyLightScreen = true;
+      }
+    } else if (tName.includes("reflect")) {
+      if (isPlayerSide) {
+        playerReflect = true;
+      } else {
+        enemyReflect = true;
+      }
+    } else if (tName.includes("light_screen") || tName.includes("lightscreen")) {
+      if (isPlayerSide) {
+        playerLightScreen = true;
+      } else {
+        enemyLightScreen = true;
+      }
+    } else if (tName.includes("sticky_web") || tName.includes("stickyweb")) {
+      if (isPlayerSide) {
+        playerStickyWeb = true;
+      } else {
+        enemyStickyWeb = true;
+      }
+    } else if (tName.includes("toxic_spikes") || tName.includes("toxicspikes")) {
+      const layers = Math.min(2, Math.max(1, Number(tag?.layers ?? 1)));
+      if (isPlayerSide) {
+        playerToxicSpikes = Math.max(playerToxicSpikes, layers);
+      } else {
+        enemyToxicSpikes = Math.max(enemyToxicSpikes, layers);
+      }
     } else if (isEnemySide && (tName.includes("stealth_rock") || tName.includes("stealthrock"))) {
       enemyStealthRock = true;
     } else if (isEnemySide && tName.includes("spikes") && !tName.includes("toxic")) {
       enemySpikes = Math.min(3, Math.max(enemySpikes, Number(tag?.layers ?? 1)));
     }
   }
-  return { trickRoom, enemyReflect, enemyLightScreen, enemyStealthRock, enemySpikes };
+  return {
+    trickRoom,
+    playerReflect,
+    playerLightScreen,
+    playerTailwind,
+    enemyTailwind,
+    playerStickyWeb,
+    enemyStickyWeb,
+    playerToxicSpikes,
+    enemyToxicSpikes,
+    enemyReflect,
+    enemyLightScreen,
+    enemyStealthRock,
+    enemySpikes,
+  };
 }
 
 function buildInitialState(scene: BattleScene): SimState | null {
@@ -1225,6 +1400,14 @@ function buildInitialState(scene: BattleScene): SimState | null {
     weather,
     terrain,
     trickRoom: arenaFlags.trickRoom,
+    playerReflect: arenaFlags.playerReflect,
+    playerLightScreen: arenaFlags.playerLightScreen,
+    playerTailwind: arenaFlags.playerTailwind,
+    enemyTailwind: arenaFlags.enemyTailwind,
+    playerStickyWeb: arenaFlags.playerStickyWeb,
+    enemyStickyWeb: arenaFlags.enemyStickyWeb,
+    playerToxicSpikes: arenaFlags.playerToxicSpikes,
+    enemyToxicSpikes: arenaFlags.enemyToxicSpikes,
     enemyReflect: arenaFlags.enemyReflect,
     enemyLightScreen: arenaFlags.enemyLightScreen,
     enemyStealthRock: arenaFlags.enemyStealthRock,
@@ -1250,6 +1433,11 @@ function applyMoveEffect(
 ): void {
   if (move.pp > 0) {
     move.pp--;
+    // Leppa Berry: immediately restores +10 PP when a move drops to 0 PP!
+    if (move.pp === 0 && attacker.leppaBerries > 0) {
+      attacker.leppaBerries--;
+      move.pp = Math.min(move.maxPp, 10);
+    }
   }
 
   // Group 2: Self-KO moves (Explosion, Self-Destruct, Misty Explosion, Final Gambit, Memento) KO the user!
@@ -1296,6 +1484,11 @@ function applyMoveEffect(
       if (hasAbility(defender, "disguise")) {
         defender.hp = Math.max(0, defender.hp - defender.maxHp * 0.125);
       }
+      return;
+    }
+    // Substitute absorbs the hit (unless attacker has Infiltrator)
+    if (defender.substituteHp > 0 && !hasAbility(attacker, "infiltrator") && dmg > 0) {
+      defender.substituteHp = Math.max(0, defender.substituteHp - dmg);
       return;
     }
     const actualDealt = Math.min(defender.hp, dmg);
@@ -1384,10 +1577,51 @@ function applyMoveEffect(
     if (defender.hp <= 0 && defender.reviverSeed) {
       defender.reviverSeed = false;
       defender.hp = defender.maxHp * 0.5;
-    } else if (defender.hp > 0 && defender.hp <= defender.maxHp * 0.5 && defender.sitrusBerries > 0) {
-      // Upgrade #2: Sitrus Berry heals +25% Max HP immediately when dropping <= 50% HP!
-      defender.sitrusBerries--;
-      defender.hp = Math.min(defender.maxHp, defender.hp + defender.maxHp * 0.25);
+    } else if (defender.hp > 0) {
+      // Enigma Berry: restores +25% Max HP when surviving a Super Effective (>= 2x) hit!
+      if (defender.enigmaBerries > 0 && dmg > 0 && typeEff(move.type, defender.types) >= 2) {
+        defender.enigmaBerries--;
+        defender.hp = Math.min(defender.maxHp, defender.hp + defender.maxHp * 0.25);
+      }
+      // Sitrus Berry: restores +25% Max HP immediately when dropping <= 50% HP!
+      if (defender.hp <= defender.maxHp * 0.5 && defender.sitrusBerries > 0) {
+        defender.sitrusBerries--;
+        defender.hp = Math.min(defender.maxHp, defender.hp + defender.maxHp * 0.25);
+      }
+      // Pinch Berries (<= 25% HP, or <= 50% HP with Gluttony): Liechi/Ganlon/Petaya/Apicot/Salac/Lansat/Starf!
+      const pinchThresh = hasAbility(defender, "gluttony") ? 0.5 : 0.25;
+      if (defender.hp <= defender.maxHp * pinchThresh) {
+        const defSign = hasAbility(defender, "contrary") ? -1 : 1;
+        if (defender.liechiBerries > 0) {
+          defender.liechiBerries--;
+          defender.stages[Stat.ATK] = clampStage(defender.stages[Stat.ATK] + 1 * defSign);
+        }
+        if (defender.ganlonBerries > 0) {
+          defender.ganlonBerries--;
+          defender.stages[Stat.DEF] = clampStage(defender.stages[Stat.DEF] + 1 * defSign);
+        }
+        if (defender.petayaBerries > 0) {
+          defender.petayaBerries--;
+          defender.stages[Stat.SPATK] = clampStage(defender.stages[Stat.SPATK] + 1 * defSign);
+        }
+        if (defender.apicotBerries > 0) {
+          defender.apicotBerries--;
+          defender.stages[Stat.SPDEF] = clampStage(defender.stages[Stat.SPDEF] + 1 * defSign);
+        }
+        if (defender.salacBerries > 0) {
+          defender.salacBerries--;
+          defender.stages[Stat.SPD] = clampStage(defender.stages[Stat.SPD] + 1 * defSign);
+        }
+        if (defender.lansatBerries > 0) {
+          defender.lansatBerries--;
+          defender.critBoost = Math.max(defender.critBoost ?? 0, 2);
+        }
+        if (defender.starfBerries > 0) {
+          defender.starfBerries--;
+          const mainStat = defender.stats[Stat.SPATK] >= defender.stats[Stat.ATK] ? Stat.SPATK : Stat.ATK;
+          defender.stages[mainStat] = clampStage(defender.stages[mainStat] + 2 * defSign);
+        }
+      }
     }
     // On-KO snowball abilities (Moxie, Soul-Heart, Grim/Chilling Neigh, Beast Boost)
     if (defender.hp <= 0 && attacker.hp > 0) {
@@ -1635,8 +1869,8 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
     const pPrio = pMove ? getEffectivePriority(pMon, pMove) : 0;
     const ePrio = eMove ? getEffectivePriority(eMon, eMove) : 0;
     const turnWeather = getEffectiveWeather(next.weather, pMon, eMon);
-    const pSpd = effStat(pMon, Stat.SPD, false, turnWeather);
-    const eSpd = effStat(eMon, Stat.SPD, false, turnWeather);
+    const pSpd = effStat(pMon, Stat.SPD, false, turnWeather) * (next.playerTailwind ? 2 : 1);
+    const eSpd = effStat(eMon, Stat.SPD, false, turnWeather) * (next.enemyTailwind ? 2 : 1);
     const pFirst = pPrio === ePrio ? (next.trickRoom ? pSpd <= eSpd : pSpd >= eSpd) : pPrio > ePrio;
 
     const executePlayerMove = () => {
@@ -1745,7 +1979,16 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
             eMon.hp = Math.max(0, eMon.hp - Math.floor(eMon.maxHp / 4));
           }
         } else if (!fakeOutFlinch && eMove && eMon.hp > 0 && pMon.hp > 0 && eMon.status !== StatusEffect.SLEEP) {
-          applyMoveEffect(eMon, eMove, pMon, next.weather, next.terrain, false, false, true);
+          applyMoveEffect(
+            eMon,
+            eMove,
+            pMon,
+            next.weather,
+            next.terrain,
+            next.playerReflect,
+            next.playerLightScreen,
+            true,
+          );
           applyMoveWeatherTerrain(eMove, next);
           if (eMove.lowerName === "rapid spin" || eMove.lowerName === "defog") {
             next.enemyStealthRock = false;
@@ -1757,7 +2000,16 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
       pMon.protectedLastTurn = false;
       const pHpBeforeEnemy = pMon.hp;
       if (eMove && eMon.hp > 0 && pMon.hp > 0 && eMon.status !== StatusEffect.SLEEP) {
-        applyMoveEffect(eMon, eMove, pMon, next.weather, next.terrain, false, false, true);
+        applyMoveEffect(
+          eMon,
+          eMove,
+          pMon,
+          next.weather,
+          next.terrain,
+          next.playerReflect,
+          next.playerLightScreen,
+          true,
+        );
         applyMoveWeatherTerrain(eMove, next);
       }
       // Focus Punch (-3 priority) loses focus and deals 0 damage if the user took any direct damage this turn!
@@ -1875,7 +2127,22 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
       || pMon.status === StatusEffect.POISON
       || pMon.status === StatusEffect.TOXIC
     ) {
-      pMon.hp = Math.max(0, pMon.hp - pMon.maxHp / 8);
+      if (
+        hasAbility(pMon, "poison heal")
+        && (pMon.status === StatusEffect.POISON || pMon.status === StatusEffect.TOXIC)
+      ) {
+        pMon.hp = Math.min(pMon.maxHp, pMon.hp + pMon.maxHp / 8);
+      } else if (!hasAbility(pMon, "magic guard")) {
+        pMon.hp = Math.max(0, pMon.hp - pMon.maxHp / 8);
+      }
+    }
+    // Toxic Orb / Flame Orb end-of-turn activation
+    if (pMon.hp > 0 && pMon.status === StatusEffect.NONE) {
+      if (pMon.hasToxicOrb && !pMon.types.includes(PokemonType.POISON) && !pMon.types.includes(PokemonType.STEEL)) {
+        pMon.status = StatusEffect.TOXIC;
+      } else if (pMon.hasFlameOrb && !pMon.types.includes(PokemonType.FIRE)) {
+        pMon.status = StatusEffect.BURN;
+      }
     }
   }
 
@@ -1894,6 +2161,19 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
           const spikeFrac = next.enemySpikes === 1 ? 1 / 8 : next.enemySpikes === 2 ? 1 / 6 : 1 / 4;
           newE.hp = Math.max(0, newE.hp - Math.floor(newE.maxHp * spikeFrac));
         }
+        if (next.enemyStickyWeb && isGrounded(newE) && newE.hp > 0) {
+          newE.stages[Stat.SPD] = clampStage(newE.stages[Stat.SPD] - 1);
+        }
+        if (
+          next.enemyToxicSpikes > 0
+          && isGrounded(newE)
+          && newE.hp > 0
+          && newE.status === StatusEffect.NONE
+          && !newE.types.includes(PokemonType.POISON)
+          && !newE.types.includes(PokemonType.STEEL)
+        ) {
+          newE.status = next.enemyToxicSpikes >= 2 ? StatusEffect.TOXIC : StatusEffect.POISON;
+        }
       }
       applyEntryWeatherTerrain(newE, next);
     }
@@ -1903,7 +2183,21 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
     const nextP = pickBestAutoReplacement(next.playerParty, next.pActive, curE);
     if (nextP >= 0) {
       next.pActive = nextP;
-      applyEntryWeatherTerrain(next.playerParty[nextP], next);
+      const newP = next.playerParty[nextP];
+      if (next.playerStickyWeb && isGrounded(newP) && newP.hp > 0) {
+        newP.stages[Stat.SPD] = clampStage(newP.stages[Stat.SPD] - 1);
+      }
+      if (
+        next.playerToxicSpikes > 0
+        && isGrounded(newP)
+        && newP.hp > 0
+        && newP.status === StatusEffect.NONE
+        && !newP.types.includes(PokemonType.POISON)
+        && !newP.types.includes(PokemonType.STEEL)
+      ) {
+        newP.status = next.playerToxicSpikes >= 2 ? StatusEffect.TOXIC : StatusEffect.POISON;
+      }
+      applyEntryWeatherTerrain(newP, next);
     }
   }
 
@@ -2070,6 +2364,7 @@ function evaluateState(state: SimState): number {
     + hazardBonus
     - state.turns * 40
     - state.ppSpent * 4
+    - (state.playerParty[state.pActive]?.perishTurns === 1 ? 450 : 0)
   );
 }
 
@@ -2103,6 +2398,9 @@ function getOrderedPlayerActions(
 
   for (const mv of pMon.moves) {
     if (!mv.usable || mv.pp <= 0) {
+      continue;
+    }
+    if (pMon.taunted && mv.category === MoveCategory.STATUS) {
       continue;
     }
     let hint = 0;
@@ -2862,6 +3160,9 @@ function getDoubleSlotActions(
     if (!mv.usable || mv.pp <= 0) {
       continue;
     }
+    if (pMon.taunted && mv.category === MoveCategory.STATUS) {
+      continue;
+    }
     const isAllyAoe = DOUBLE_ALLY_AOE_MOVES.has(mv.lowerName);
     const isEnemyAoe = isAllyAoe || DOUBLE_ENEMY_AOE_MOVES.has(mv.lowerName);
 
@@ -3478,6 +3779,7 @@ function evaluateDoubleState(state: DoubleSimState): number {
     + bossDotBonus
     - state.turns * 40
     - state.ppSpent * 4
+    - (state.pSlots.some(s => s >= 0 && state.playerParty[s]?.perishTurns === 1) ? 450 : 0)
   );
 }
 

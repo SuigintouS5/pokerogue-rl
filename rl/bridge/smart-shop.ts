@@ -4,6 +4,7 @@ import { allMoves } from "#data/data-lists";
 import { SpeciesFormChangeItemTrigger } from "#data/form-change-triggers";
 import { getNatureStatMultiplier } from "#data/nature";
 import { getTypeDamageMultiplier } from "#data/type";
+import { BerryType } from "#enums/berry-type";
 import { FormChangeItem } from "#enums/form-change-item";
 import { MoveCategory } from "#enums/move-category";
 import { PokeballType } from "#enums/pokeball";
@@ -12,8 +13,10 @@ import { Stat } from "#enums/stat";
 import { StatusEffect } from "#enums/status-effect";
 import { UiMode } from "#enums/ui-mode";
 import type { PlayerPokemon } from "#field/pokemon";
+import { AttackTypeBoosterModifier, BerryModifier, PokemonHeldItemModifier } from "#modifiers/modifier";
 import { getPlayerShopModifierTypeOptionsForWave, type ModifierTypeOption } from "#modifiers/modifier-type";
 import { SHOP_OPTIONS_ROW_LIMIT } from "#ui/modifier-select-ui-handler";
+import { getPokemonSpecies } from "#utils/pokemon-utils";
 import { executeAction } from "./action-executor";
 import { ACTION_RANGES } from "./protocol";
 
@@ -103,11 +106,133 @@ function findPrimaryCarryIndex(party: PlayerPokemon[]): number {
 let lastSelectedRewardItemId = "";
 let lastSelectedRewardStat: Stat | undefined;
 let lastSelectedRewardMoveType: PokemonType | undefined;
+let lastAutoTransferWave = -1;
 
 export function resetSmartShopState(): void {
   lastSelectedRewardItemId = "";
   lastSelectedRewardStat = undefined;
   lastSelectedRewardMoveType = undefined;
+  lastAutoTransferWave = -1;
+}
+
+/**
+ * Free Start-of-Shop Item Management (runs once per SelectModifierPhase BEFORE scoring rewards/shop):
+ * 1) Discard trap Toxic Orb / Flame Orb if NO party member has Guts/Poison Heal/Magic Guard/etc.
+ * 2) Auto-Transfer high-value held items & berries from Pickup/bench mons -> Primary Carry (respecting max stacks).
+ */
+export function runAutoItemManagement(scene: BattleScene): void {
+  const wave = scene.currentBattle?.waveIndex ?? 1;
+  if (wave === lastAutoTransferWave) {
+    return;
+  }
+  lastAutoTransferWave = wave;
+
+  const party = scene.getPlayerParty?.() ?? [];
+  if (party.length === 0 || !Array.isArray(scene.modifiers)) {
+    return;
+  }
+  const carryIdx = findPrimaryCarryIndex(party);
+  const carry = party[carryIdx];
+  if (!carry) {
+    return;
+  }
+
+  const anyOrbSynergy = party.some(p => p && !p.isFainted() && hasStatusOrbSynergy(p));
+  const carryIsPhys = isPhysicalCarryBuild(carry);
+  const carryNatureGood = evaluateNatureForCarry((carry as any).nature, carry) > 0;
+
+  // Snapshot list because removeModifier / tryTransferHeldItemModifier mutates scene.modifiers
+  const heldMods = scene.modifiers.filter((m): m is PokemonHeldItemModifier => m instanceof PokemonHeldItemModifier);
+
+  for (const mod of heldMods) {
+    const idLower = `${String((mod.type as any)?.id ?? "")} ${String((mod.type as any)?.name ?? "")}`.toLowerCase();
+    const isStatusOrb =
+      idLower.includes("toxic_orb")
+      || idLower.includes("toxic orb")
+      || idLower.includes("flame_orb")
+      || idLower.includes("flame orb");
+
+    // 1) Discard useless Toxic Orb / Flame Orb when nobody in party benefits from self-status!
+    if (isStatusOrb && !anyOrbSynergy) {
+      try {
+        scene.removeModifier(mod, false);
+      } catch {
+        // ignore
+      }
+      continue;
+    }
+
+    // Only transfer items currently held by non-Carry teammates (e.g. Pickup Dedenne!)
+    if (!mod.isTransferable || mod.pokemonId === carry.id) {
+      continue;
+    }
+    if (isStatusOrb || idLower.includes("mystical_rock") || idLower.includes("mystical rock")) {
+      continue;
+    }
+
+    let shouldTransferToCarry = false;
+    if (mod instanceof BerryModifier) {
+      const bt = mod.berryType;
+      shouldTransferToCarry =
+        bt === BerryType.LEPPA
+        || bt === BerryType.SITRUS
+        || bt === BerryType.LUM
+        || bt === BerryType.ENIGMA
+        || bt === BerryType.SALAC
+        || bt === BerryType.LANSAT
+        || bt === BerryType.GANLON
+        || bt === BerryType.APICOT
+        || bt === BerryType.STARF
+        || (bt === BerryType.PETAYA && !carryIsPhys)
+        || (bt === BerryType.LIECHI && carryIsPhys);
+    } else if (mod instanceof AttackTypeBoosterModifier) {
+      const mt = (mod as any).moveType as PokemonType | undefined;
+      shouldTransferToCarry = mt !== undefined && monHasDamagingMoveOfType(carry, mt);
+    } else if (
+      idLower.includes("leftovers")
+      || idLower.includes("shell_bell")
+      || idLower.includes("shell bell")
+      || idLower.includes("focus_band")
+      || idLower.includes("focus band")
+      || idLower.includes("reviver_seed")
+      || idLower.includes("reviver seed")
+      || idLower.includes("scope_lens")
+      || idLower.includes("scope lens")
+      || idLower.includes("wide_lens")
+      || idLower.includes("wide lens")
+      || idLower.includes("king_s_rock")
+      || idLower.includes("kings_rock")
+      || idLower.includes("king's rock")
+      || idLower.includes("quick_claw")
+      || idLower.includes("quick claw")
+      || idLower.includes("multi_lens")
+      || idLower.includes("multi lens")
+      || idLower.includes("grip_claw")
+      || idLower.includes("grip claw")
+      || idLower.includes("golden_punch")
+      || idLower.includes("golden punch")
+      || ((idLower.includes("lucky_egg") || idLower.includes("golden_egg")) && wave < 195)
+      || (idLower.includes("soul_dew") && carryNatureGood)
+    ) {
+      shouldTransferToCarry = true;
+    }
+
+    if (!shouldTransferToCarry) {
+      continue;
+    }
+
+    const qty = Math.max(1, mod.getStackCount?.() ?? (mod as any).stackCount ?? 1);
+    for (let tryQty = qty; tryQty >= 1; tryQty--) {
+      try {
+        if (scene.canTransferHeldItemModifier?.(mod, carry, tryQty)) {
+          scene.tryTransferHeldItemModifier(mod, carry, false, tryQty, undefined, undefined, true);
+          break;
+        }
+      } catch {
+        break;
+      }
+    }
+  }
 }
 
 function extractModifierItemId(type: any): string {
@@ -523,6 +648,9 @@ export function pickBestBiomeOptionIndex(scene: BattleScene, options: Array<{ la
   if (options.length <= 1) {
     return 0;
   }
+  // Run free Start-of-Shop Auto-Transfer (Pickup/bench -> Carry) & Trap Orb Discard BEFORE scoring!
+  runAutoItemManagement(scene);
+
   const party = scene.getPlayerParty?.() ?? [];
   const carry = party[findPrimaryCarryIndex(party)] ?? party.find(p => p && !p.isFainted()) ?? party[0];
   if (!carry) {
@@ -588,7 +716,7 @@ function getCarryPpNeed(
   maxMissingSingleMove: number;
   movesMissingPp: number;
 } {
-  const isEndgamePreBoss = wave === 188 || wave === 189 || wave === 194 || wave === 199;
+  const isEndgamePreBoss = wave === 113 || wave === 163 || wave === 188 || wave === 189 || wave === 194 || wave === 199;
   const isPreBossTopUpWave =
     isEndgamePreBoss || wave === 113 || wave === 114 || wave === 163 || wave === 164 || (wave >= 181 && wave <= 189);
   // Sort by BST desc so our true Hyper-Carry (e.g. Mewtwo / Magearna / Mega Latias) is ALWAYS checked even if rotated to Slot 2..5!
@@ -804,9 +932,38 @@ function scoreRewardItem(
     score += isGoodTera ? 30 : -30;
   }
 
-  // Evolution Items (EvolutionItemModifierType: Thunder Stone, Moon Stone, Ice Stone, Linking Cord...)
+  // Evolution Items (EvolutionItemModifierType): compare target evolved species' Atk vs SpAtk against mon's build
+  // so multi-branch item evolutions (Charcadet, Kirlia, Scyther, Eevee, Slowpoke, Applin, Snorunt) never pick the wrong form!
   if (type.evolutionItem !== undefined) {
-    score += 65;
+    const evoItem = type.evolutionItem;
+    let evoBonus = 65;
+    try {
+      const compatMon = party.find(p => p && !p.isFainted() && (p as any).isEvolutionItemCompatible?.(evoItem));
+      if (compatMon?.species) {
+        const allEvos = speciesDataRegistry.getEvolutions(compatMon.species.speciesId) ?? [];
+        if (allEvos.length >= 2) {
+          const matchedEvo = allEvos.find((e: any) => e.item === evoItem);
+          const targetSp = matchedEvo ? getPokemonSpecies(matchedEvo.speciesId) : undefined;
+          if (targetSp?.baseStats) {
+            const tAtk = targetSp.baseStats[Stat.ATK] ?? 50;
+            const tSpAtk = targetSp.baseStats[Stat.SPATK] ?? 50;
+            const monIsPhys = isPhysicalCarryBuild(compatMon);
+            const targetIsPhys = tAtk > tSpAtk * 1.15;
+            const targetIsSpec = tSpAtk > tAtk * 1.15;
+            if ((monIsPhys && targetIsSpec) || (!monIsPhys && targetIsPhys)) {
+              evoBonus = -40; // Wrong offensive branch — skip and wait for matching evolution item!
+            } else {
+              evoBonus = compatMon === carry ? 75 : 65;
+            }
+          }
+        } else if (compatMon === carry) {
+          evoBonus = 75;
+        }
+      }
+    } catch {
+      // keep default +65
+    }
+    score += evoBonus;
   }
 
   // Mega Evolution / Primal Orbs / Gigantamax / Form Change Items (huge Wave 100-200 power spikes!)
@@ -1152,13 +1309,29 @@ function scoreRewardItem(
     }
   }
 
+  // PP Up / PP Max: huge value for Carries with low-PP nukes (<= 8 maxPP like 5-PP Photon Geyser / Fire Blast / Eruption vs Pressure Eternatus!)
+  const carryHasLowMaxPpNuke = (carry?.getMoveset?.() ?? []).some(pm => {
+    const mv = pm?.getMove?.();
+    if (!mv || mv.category === MoveCategory.STATUS || (mv.power ?? 0) <= 0) {
+      return false;
+    }
+    const maxPp = pm.getMovePp?.() ?? mv.pp ?? 15;
+    return maxPp <= 8;
+  });
+  if (text.includes("pp_max") || text.includes("pp max")) {
+    score += carryHasLowMaxPpNuke ? 95 : 42;
+  } else if (text.includes("pp_up") || text.includes("pp up")) {
+    score += carryHasLowMaxPpNuke ? 65 : 26;
+  }
+
   // Low-priority temporary filler (keep Lures viable early/mid <W165 for extra EXP & Shiny/catch double battles, penalize late W165+!)
   if (text.includes("lure")) {
     score += wave >= 165 ? -35 : -12;
   } else if (text.includes("dire_hit") || text.includes("guard_spec") || text.includes("x_accuracy")) {
     score -= 12;
   } else if (text.includes("berry")) {
-    score += 5;
+    const isLeppa = text.includes("leppa") || type.berryType === BerryType.LEPPA;
+    score += isLeppa && carryHasLowMaxPpNuke ? 38 : 5;
   }
 
   return score;
@@ -1176,6 +1349,9 @@ export function pickSmartShopAction(
   shopPurchasesThisWave: number,
   maxShopPurchasesPerWave = 2,
 ): SmartShopDecision {
+  // Run free Start-of-Shop Auto-Transfer (Pickup/bench -> Carry) & Trap Orb Discard BEFORE scoring!
+  runAutoItemManagement(scene);
+
   const party = scene.getPlayerParty?.() ?? [];
   const money = scene.money ?? 0;
   const battle = scene.currentBattle;
@@ -1205,15 +1381,21 @@ export function pickSmartShopAction(
         )
       : 0;
   const wave = battle?.waveIndex ?? 1;
-  // Cover EVERY Gym/Boss wave (10, 20, ..., 200), EVERY Rival (8, 25, 55, 95, 145, 195),
-  // Evil Team W66 + Admin/Boss (114, 115, 164, 165), and EVERY Elite Four / Champion (182..190)!
-  const upcomingMajorFight =
-    wave % 10 === 9
-    || new Set([7, 24, 54, 65, 94, 113, 114, 144, 163, 164, 181, 182, 183, 184, 185, 186, 187, 188, 194]).has(wave);
+  // Full-team prep before major Boss/Evil/Rival/Champion/Eternatus; on mid-E4 waves (181..188), preserve cash for Champion W190
+  // by keeping Carry at >=92% HP & full PP while only healing injured bench mons (<55% HP) and using cheaper Revives!
+  const isMidE4Wave = wave >= 181 && wave <= 188;
+  const fullTeamMajorFight = wave % 10 === 9 || new Set([7, 24, 54, 65, 94, 113, 114, 144, 163, 164, 194]).has(wave);
+  const upcomingMajorFight = fullTeamMajorFight || isMidE4Wave;
   // Before major Boss/Evil/Rival/E4 waves, allow buying up to 8 revives/heals (12 on final W199 before Eternatus!)
   const effectiveMaxPurchases =
-    wave === 199 ? 12 : upcomingMajorFight ? 8 : Math.max(maxShopPurchasesPerWave, slot0Fainted ? 3 : 2);
-  const healThreshold = wave === 199 ? 0.98 : upcomingMajorFight ? 0.85 : 0.55;
+    wave === 199
+      ? 12
+      : fullTeamMajorFight
+        ? 8
+        : isMidE4Wave
+          ? 5
+          : Math.max(maxShopPurchasesPerWave, slot0Fainted ? 3 : 2);
+  const healThreshold = wave === 199 ? 0.98 : fullTeamMajorFight ? 0.85 : 0.55;
   const leadThreshold = wave === 199 ? 0.98 : upcomingMajorFight ? 0.92 : 0.55;
 
   // Economy discipline: on regular waves, only spend money to revive Carry or when >=2 mons fainted,
@@ -1324,7 +1506,7 @@ export function pickSmartShopAction(
         if (isSacred) {
           revScore = faintedCount >= 4 ? 300 : 10; // Strictly cheaper than Max Revive only at >= 4 fainted!
         } else if (isMaxRev) {
-          revScore = (upcomingMajorFight || slot0Fainted) && money >= cost * 1.5 ? 210 : 110;
+          revScore = (fullTeamMajorFight || slot0Fainted) && money >= cost * 1.5 ? 210 : 110;
         } else {
           revScore = 150;
         }
@@ -1532,7 +1714,7 @@ export function pickSmartShopAction(
         ? modPhase.getRerollCost(Boolean((scene as any).lockModifierTiers))
         : -1;
     const maxEndgameRerolls =
-      wave === 199 ? 5 : ppNeed.hasEmptyEmergency ? 4 : allowW164Reroll || allowEmergencyPpReroll ? 2 : 3;
+      wave === 199 ? 8 : ppNeed.hasEmptyEmergency ? 4 : allowW164Reroll || allowEmergencyPpReroll ? 2 : 3;
     const minCashNeeded =
       wave === 199
         ? rerollCost
