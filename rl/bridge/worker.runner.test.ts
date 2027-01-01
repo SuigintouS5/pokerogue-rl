@@ -37,6 +37,7 @@ import {
   pickBestPartyTargetForItem,
   pickSmartShopAction,
   pickWeakestPartySlotToRelease,
+  resetSmartShopState,
 } from "./smart-shop";
 import { type DecisionContext, encodeState } from "./state-encoder";
 import { planOptimalAction } from "./tactical-planner";
@@ -506,7 +507,7 @@ class HeadlessPokeRogueSession {
 
       // Auto-handle SelectModifierPhase with Smart Shop Engine (keeps PPO 100% focused on combat!)
       if (activeName === "SelectModifierPhase") {
-        if (modPhaseAttempts >= 22) {
+        if (modPhaseAttempts >= 40) {
           try {
             scene.ui.clearText();
             scene.ui.setMode(UiMode.MESSAGE);
@@ -553,10 +554,10 @@ class HeadlessPokeRogueSession {
         }
         modPhaseAttempts++;
         const pick =
-          modPhaseAttempts >= 18
+          modPhaseAttempts >= 34
             ? {
                 action:
-                  ACTION_RANGES.REWARD_START + Math.min(modPhaseAttempts - 18, Math.max(0, rewardOptions.length - 1)),
+                  ACTION_RANGES.REWARD_START + Math.min(modPhaseAttempts - 34, Math.max(0, rewardOptions.length - 1)),
                 label: "Fallback reward",
               }
             : pickSmartShopAction(scene, rewardOptions, this.shopPurchasesThisWave, 2);
@@ -844,6 +845,7 @@ class HeadlessPokeRogueSession {
     settings.general.hideIvScanner = true;
     this.shopPurchasesThisWave = 0;
     this.lastShopWave = -1;
+    resetSmartShopState();
 
     let eggsPulled = 0;
     if (this.autoGacha || this.metaSnap) {

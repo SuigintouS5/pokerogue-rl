@@ -104,6 +104,16 @@ let lastSelectedRewardItemId = "";
 let lastSelectedRewardStat: Stat | undefined;
 let lastSelectedRewardMoveType: PokemonType | undefined;
 
+export function resetSmartShopState(): void {
+  lastSelectedRewardItemId = "";
+  lastSelectedRewardStat = undefined;
+  lastSelectedRewardMoveType = undefined;
+}
+
+function extractModifierItemId(type: any): string {
+  return `${String(type?.id ?? "")} ${String(type?.key ?? "")} ${String(type?.localeKey ?? "")} ${String(type?.name ?? "")}`.toLowerCase();
+}
+
 const STATUS_ORB_SYNERGY_ABILITIES = new Set([
   "guts",
   "poison heal",
@@ -370,17 +380,30 @@ export function pickBestPartyTargetForItem(
     return -1;
   }
 
-  const isReviveItem = hasFaintedEligible && !hasAliveEligible;
+  const idIsRevive = lastSelectedRewardItemId.includes("revive") || lastSelectedRewardItemId.includes("sacred_ash");
+  const idIsPp = lastSelectedRewardItemId.includes("ether") || lastSelectedRewardItemId.includes("elixir");
+  const idIsHeal =
+    !idIsRevive
+    && !idIsPp
+    && (lastSelectedRewardItemId.includes("potion")
+      || lastSelectedRewardItemId.includes("full_restore")
+      || lastSelectedRewardItemId.includes("full restore")
+      || lastSelectedRewardItemId.includes("full_heal")
+      || lastSelectedRewardItemId.includes("full heal"));
+
+  const isReviveItem = idIsRevive || (hasFaintedEligible && !hasAliveEligible);
   const anyEligibleMissingPp = eligible.some(e => e.missingPp > 0);
   const anyEligibleZeroPp = eligible.some(e => e.zeroPpMoves > 0);
   // Distinguish PP restore items (Ether/Elixir) from HP heal items (Potion/Full Restore)!
-  // Note: late-game (W180-199), ALL 6 mons often have missingPp > 0 so `rejectedFullPpMon` can be false!
+  // Prefer explicit itemId from Shop/Reward selection first so status-only bench mons NEVER misroute Elixirs!
   const isPpItem =
     !isReviveItem
-    && anyEligibleMissingPp
-    && ((rejectedFullPpMon && (rejectedMissingHpMon || eligible.every(e => e.missingPp > 0)))
-      || (!rejectedFullHpMon && anyEligibleZeroPp && eligible.every(e => e.missingPp > 0)));
-  const isHealItem = !isReviveItem && !isPpItem && rejectedFullHpMon;
+    && (idIsPp
+      || (!idIsHeal
+        && anyEligibleMissingPp
+        && ((rejectedFullPpMon && (rejectedMissingHpMon || eligible.every(e => e.missingPp > 0)))
+          || (!rejectedFullHpMon && anyEligibleZeroPp && eligible.every(e => e.missingPp > 0)))));
+  const isHealItem = !isReviveItem && !isPpItem && (idIsHeal || rejectedFullHpMon);
 
   let bestIdx = eligible[0].idx;
   let bestScore = Number.NEGATIVE_INFINITY;
@@ -395,8 +418,8 @@ export function pickBestPartyTargetForItem(
       // Revive highest-value teammate first (true Hyper-Carry strongly prioritized even if rotated out of Slot 0!)
       score = (isCarry ? 120 : 0) + lvl * 1.5 + bst * 0.25 - idx * 4;
     } else if (isPpItem) {
-      // Give Ether/Elixir to the true Hyper-Carry / mon with the most 0-PP moves & missing PP!
-      score = zeroPpMoves * 120 + missingPp * 6 + bst * 0.2 + (isCarry ? 60 : 0);
+      // Give Ether/Elixir to the true Hyper-Carry / mon with the most 0-PP damaging moves & missing PP!
+      score = zeroPpMoves * 160 + missingPp * 8 + (isCarry ? 90 : 0) + bst * 0.2;
     } else if (isHealItem) {
       // Heal most injured mon, with strong priority for keeping true Hyper-Carry healthy
       score = (1 - hpRatio) * 100 + (isCarry ? 35 : 0) + bst * 0.05 - idx * 2;
@@ -565,7 +588,7 @@ function getCarryPpNeed(
   maxMissingSingleMove: number;
   movesMissingPp: number;
 } {
-  const isEndgamePreBoss = wave === 194 || wave === 199;
+  const isEndgamePreBoss = wave === 188 || wave === 189 || wave === 194 || wave === 199;
   const isPreBossTopUpWave =
     isEndgamePreBoss || wave === 113 || wave === 114 || wave === 163 || wave === 164 || (wave >= 181 && wave <= 189);
   // Sort by BST desc so our true Hyper-Carry (e.g. Mewtwo / Magearna / Mega Latias) is ALWAYS checked even if rotated to Slot 2..5!
@@ -1185,7 +1208,8 @@ export function pickSmartShopAction(
   // Cover EVERY Gym/Boss wave (10, 20, ..., 200), EVERY Rival (8, 25, 55, 95, 145, 195),
   // Evil Team W66 + Admin/Boss (114, 115, 164, 165), and EVERY Elite Four / Champion (182..190)!
   const upcomingMajorFight =
-    wave % 10 === 9 || new Set([7, 24, 54, 65, 94, 113, 114, 144, 163, 164, 181, 183, 185, 187, 194]).has(wave);
+    wave % 10 === 9
+    || new Set([7, 24, 54, 65, 94, 113, 114, 144, 163, 164, 181, 182, 183, 184, 185, 186, 187, 188, 194]).has(wave);
   // Before major Boss/Evil/Rival/E4 waves, allow buying up to 8 revives/heals so a rich team enters at full 6/6 HP!
   const effectiveMaxPurchases = upcomingMajorFight ? 8 : Math.max(maxShopPurchasesPerWave, slot0Fainted ? 3 : 2);
   const healThreshold = upcomingMajorFight ? 0.85 : 0.55;
@@ -1268,6 +1292,7 @@ export function pickSmartShopAction(
         return {
           action: ACTION_RANGES.SHOP_START + Math.min(5, bestPpIdx),
           shopIndex: bestPpIdx,
+          itemId: extractModifierItemId(opt.type),
           label: `Smart Shop: Mua ${opt.type.name} [0-PP Emergency] (${opt.cost}₽)`,
         };
       }
@@ -1312,6 +1337,7 @@ export function pickSmartShopAction(
         return {
           action: ACTION_RANGES.SHOP_START + Math.min(5, bestRevIdx),
           shopIndex: bestRevIdx,
+          itemId: extractModifierItemId(opt.type),
           label: `Smart Shop: Mua ${opt.type.name} (${opt.cost}₽)`,
         };
       }
@@ -1331,6 +1357,7 @@ export function pickSmartShopAction(
           return {
             action: ACTION_RANGES.SHOP_START + Math.min(5, i),
             shopIndex: i,
+            itemId: extractModifierItemId(opt.type),
             label: `Smart Shop: Mua ${opt.type.name} [Status] (${opt.cost}₽)`,
           };
         }
@@ -1404,6 +1431,7 @@ export function pickSmartShopAction(
         return {
           action: ACTION_RANGES.SHOP_START + Math.min(5, bestShopIdx),
           shopIndex: bestShopIdx,
+          itemId: extractModifierItemId(opt.type),
           label: `Smart Shop: Mua ${opt.type.name} (${opt.cost}₽)`,
         };
       }
@@ -1416,6 +1444,7 @@ export function pickSmartShopAction(
         return {
           action: ACTION_RANGES.SHOP_START + Math.min(5, bestPpIdx),
           shopIndex: bestPpIdx,
+          itemId: extractModifierItemId(opt.type),
           label: `Smart Shop: Mua ${opt.type.name} [PP] (${opt.cost}₽)`,
         };
       }
@@ -1434,6 +1463,7 @@ export function pickSmartShopAction(
           return {
             action: ACTION_RANGES.SHOP_START + Math.min(5, i),
             shopIndex: i,
+            itemId: extractModifierItemId(opt.type),
             label: `Smart Shop: Mua ${opt.type.name} [Boss Prep] (${opt.cost}₽)`,
           };
         }
@@ -1522,8 +1552,7 @@ export function pickSmartShopAction(
 
   if (bestRewardIdx >= 0) {
     const chosenType = rewardOptions[bestRewardIdx].type as any;
-    const itemId =
-      `${String(chosenType?.id ?? "")} ${String(chosenType?.key ?? "")} ${String(chosenType?.localeKey ?? "")}`.toLowerCase();
+    const itemId = extractModifierItemId(chosenType);
     const ctorLower = String(chosenType?.constructor?.name ?? "").toLowerCase();
     const vitaminStat =
       typeof chosenType?.stat === "number" && ctorLower.includes("basestatbooster")
