@@ -30,7 +30,7 @@ def _worker_run(
     env = PokeRogueEnv(
         starters=DEFAULT_STARTERS,
         max_wave=max_wave,
-        max_battle_steps=80,
+        max_battle_steps=140,
         max_retries=max_retries,
         auto_gacha=auto_gacha,
         meta_save_path=account_path,

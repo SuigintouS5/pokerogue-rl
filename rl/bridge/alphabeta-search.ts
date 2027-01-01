@@ -341,7 +341,6 @@ const DRAIN_MOVES = new Set([
   "mega drain",
   "absorb",
   "bouncy bubble",
-  "sappy seed",
 ]);
 
 const SELF_SPATK_DROP2_MOVES = new Set(["draco meteor", "overheat", "leaf storm", "psycho boost", "fleur cannon"]);
@@ -1482,12 +1481,15 @@ function applyMoveEffect(
     attacker.stages[Stat.DEF] = clampStage(attacker.stages[Stat.DEF] + 1);
   } else if (n === "hone claws" || n === "howl") {
     attacker.stages[Stat.ATK] = clampStage(attacker.stages[Stat.ATK] + 1);
-  } else if (n === "iron defense" || n === "acid armor") {
+  } else if (n === "iron defense" || n === "acid armor" || n === "barrier") {
     attacker.stages[Stat.DEF] = clampStage(attacker.stages[Stat.DEF] + 2);
   } else if (n === "cotton guard") {
     attacker.stages[Stat.DEF] = clampStage(attacker.stages[Stat.DEF] + 3);
   } else if (n === "amnesia") {
     attacker.stages[Stat.SPDEF] = clampStage(attacker.stages[Stat.SPDEF] + 2);
+  } else if (n === "cosmic power" || n === "defend order") {
+    attacker.stages[Stat.DEF] = clampStage(attacker.stages[Stat.DEF] + 1);
+    attacker.stages[Stat.SPDEF] = clampStage(attacker.stages[Stat.SPDEF] + 1);
   } else if (n === "agility" || n === "rock polish" || n === "autotomize") {
     attacker.stages[Stat.SPD] = clampStage(attacker.stages[Stat.SPD] + 2);
   } else if (n === "focus energy" || n === "dragon cheer") {
@@ -3436,20 +3438,28 @@ function evaluateDoubleState(state: DoubleSimState): number {
     if (s >= 0 && state.enemyParty[s].hp > 0 && state.enemyParty[s].bossSegments > 1) {
       hasMultiBarBoss = true;
       const e = state.enemyParty[s];
+      const eRatio = e.hp / e.maxHp;
+      // Scale DoT bonus by remaining Boss HP so we NEVER click Will-O-Wisp / Leech Seed at <=22% HP instead of finishing Eternamax!
+      const dotScale = Math.min(1, Math.max(0, (eRatio - 0.22) / 0.45));
       bossDotBonus +=
-        (e.seeded ? 420 : 0) + (e.status === StatusEffect.BURN ? 200 : 0) + (e.status === StatusEffect.SLEEP ? 180 : 0);
+        ((e.seeded ? 420 : 0)
+          + (e.status === StatusEffect.BURN ? 200 : 0)
+          + (e.status === StatusEffect.SLEEP ? 180 : 0))
+        * dotScale;
     }
   }
 
   // Value offensive setup stages (Nasty Plot / Calm Mind / Swords Dance) in Double Battles, especially vs 250-Def Eternamax!
-  // Only count setupBonus if the mon actually has a usable damaging move with PP left!
+  // Only count setupBonus if the mon actually has a usable damaging move with PP left, AND taper to 0 when a lone Boss
+  // is in kill range (<=25% HP) so we NEVER setup Calm Mind/Nasty Plot and let Eternamax Recover back to 75% HP!
   let setupBonus = 0;
+  const finishBossScale = hasMultiBarBoss && eAlive === 1 ? Math.min(1, Math.max(0, (eHpSum - 0.25) / 0.4)) : 1;
   for (const s of state.pSlots) {
     if (s >= 0) {
       const m = state.playerParty[s];
       const hasAttackPp = m.moves.some(mv => mv.pp > 0 && mv.category !== MoveCategory.STATUS && mv.power > 0);
       if (m.hp > 0 && hasAttackPp && m.hp / m.maxHp > 0.5) {
-        const mult = hasMultiBarBoss ? 2.4 : 1.4;
+        const mult = (hasMultiBarBoss ? 2.4 : 1.4) * finishBossScale;
         setupBonus +=
           (Math.min(4, Math.max(0, m.stages[Stat.ATK])) * 38
             + Math.min(4, Math.max(0, m.stages[Stat.SPATK])) * 38

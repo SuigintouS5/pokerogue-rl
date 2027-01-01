@@ -1210,10 +1210,11 @@ export function pickSmartShopAction(
   const upcomingMajorFight =
     wave % 10 === 9
     || new Set([7, 24, 54, 65, 94, 113, 114, 144, 163, 164, 181, 182, 183, 184, 185, 186, 187, 188, 194]).has(wave);
-  // Before major Boss/Evil/Rival/E4 waves, allow buying up to 8 revives/heals so a rich team enters at full 6/6 HP!
-  const effectiveMaxPurchases = upcomingMajorFight ? 8 : Math.max(maxShopPurchasesPerWave, slot0Fainted ? 3 : 2);
-  const healThreshold = upcomingMajorFight ? 0.85 : 0.55;
-  const leadThreshold = upcomingMajorFight ? 0.92 : 0.55;
+  // Before major Boss/Evil/Rival/E4 waves, allow buying up to 8 revives/heals (12 on final W199 before Eternatus!)
+  const effectiveMaxPurchases =
+    wave === 199 ? 12 : upcomingMajorFight ? 8 : Math.max(maxShopPurchasesPerWave, slot0Fainted ? 3 : 2);
+  const healThreshold = wave === 199 ? 0.98 : upcomingMajorFight ? 0.85 : 0.55;
+  const leadThreshold = wave === 199 ? 0.98 : upcomingMajorFight ? 0.92 : 0.55;
 
   // Economy discipline: on regular waves, only spend money to revive Carry or when >=2 mons fainted,
   // and only heal Carry (<55% HP) instead of burning 6,000₽ Full Restores on healthy bench mons!
@@ -1411,8 +1412,8 @@ export function pickSmartShopAction(
             : isHyper
               ? Math.max(200, tMaxHp * 0.5)
               : isSuper
-                ? Math.max(60, tMaxHp * 0.25)
-                : Math.max(20, tMaxHp * 0.15);
+                ? Math.max(50, tMaxHp * 0.25)
+                : Math.max(20, tMaxHp * 0.1);
 
         const coversNeed = estHeal >= missingHp * 0.75 && (!hasStatus || isFullRestore || missingPct < 0.35);
         if (coversNeed && cost < cheapestSufficientCost) {
