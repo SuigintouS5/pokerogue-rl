@@ -2532,17 +2532,23 @@ function getOrderedPlayerActions(
       if (!benchHasUsableMove) {
         continue;
       }
-      // Never voluntarily switch into a bench mon that gets OHKO'd on switch-in (using worst-case 1.0x enemy roll!)
-      let worstSwitchInDmg = 0;
+      // Check switch-in survival against the enemy's actual #1 threat vs CURRENT active mon `pMon`
+      // (enemies lock their move BEFORE seeing our switch — allows Tinkaton to bait-switch into Eternabeam!)
+      let bestEnemyMoveVsCurrent: SimMove | null = null;
+      let bestThreatVsCurrent = -1;
       for (const emv of eMon.moves) {
         if (emv.pp > 0 && emv.power > 0) {
-          const d = calcDamage(eMon, emv, bench, state.weather, state.terrain, false, false, false, true);
-          if (d > worstSwitchInDmg) {
-            worstSwitchInDmg = d;
+          const d = calcDamage(eMon, emv, pMon, state.weather, state.terrain, false, false, false, true);
+          if (d > bestThreatVsCurrent) {
+            bestThreatVsCurrent = d;
+            bestEnemyMoveVsCurrent = emv;
           }
         }
       }
-      if (worstSwitchInDmg >= bench.hp * 0.9) {
+      const switchInDmg = bestEnemyMoveVsCurrent
+        ? calcDamage(eMon, bestEnemyMoveVsCurrent, bench, state.weather, state.terrain, false, false, false, true)
+        : 0;
+      if (switchInDmg >= bench.hp * 0.9) {
         continue;
       }
       actions.push({
@@ -2836,9 +2842,20 @@ export function runAlphaBetaSearch(
       const pMove = isMove ? rootPMon.moves[cand.action] : undefined;
       const effAcc = pMove ? getEffectiveAccuracy(rootPMon, pMove, rootEMon, rootState.weather) : 1.0;
 
-      // Branch 1: HIT (or Switch) — always check pure worst-case enemy moves (A/B proven: Bait/Pivot blending causes switch loops!)
+      // Branch 1: HIT (or Switch)
+      // For a root Switch into an immunity/4x-resist against the enemy's locked #1 threat (e.g. Tinkaton into Eternabeam!),
+      // evaluate Turn 1 against `eMoves[0]` (real Simultaneous-Turn law), while deeper plies stay pure worst-case (no switch loops!).
+      let rootEnemyMoves = eMoves.length > 0 ? eMoves : [-1];
+      if (!isMove && eMoves.length > 0) {
+        const swIdx = cand.action - ACTION_RANGES.SWITCH_START;
+        const swMon = rootState.playerParty[swIdx];
+        const eTopMove = rootEMon.moves[eMoves[0]];
+        if (swMon && eTopMove && eTopMove.power > 0 && typeEff(eTopMove.type, swMon.types) <= 0.25) {
+          rootEnemyMoves = [eMoves[0]];
+        }
+      }
       let worstHit = Number.POSITIVE_INFINITY;
-      for (const emIdx of eMoves.length > 0 ? eMoves : [-1]) {
+      for (const emIdx of rootEnemyMoves) {
         const nextState = simulateTurn(rootState, cand.action, emIdx, false);
         const val = searchMax(nextState, depth - 1, effAcc < 0.999 ? Number.NEGATIVE_INFINITY : alpha, worstHit);
         if (val < worstHit) {

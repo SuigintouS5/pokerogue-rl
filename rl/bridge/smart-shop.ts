@@ -1700,7 +1700,11 @@ export function pickSmartShopAction(
     return t.includes("elixir") || t.includes("ether");
   });
   const allowEndgameReroll =
-    wave >= 196 && wave <= 199 && !needHeal && !needRevive && bestScore < 130 && (wave === 199 || money >= 35000);
+    wave >= 196
+    && wave <= 199
+    && !needHeal
+    && !needRevive
+    && ((wave === 199 && bestScore < 165) || (wave < 199 && bestScore < 130 && money >= 35000));
   const allowW164Reroll = wave === 164 && bestScore < 115 && money >= 50000;
   const allowEmergencyPpReroll =
     !hasPpRewardOffered
@@ -1714,7 +1718,7 @@ export function pickSmartShopAction(
         ? modPhase.getRerollCost(Boolean((scene as any).lockModifierTiers))
         : -1;
     const maxEndgameRerolls =
-      wave === 199 ? 8 : ppNeed.hasEmptyEmergency ? 4 : allowW164Reroll || allowEmergencyPpReroll ? 2 : 3;
+      wave === 199 ? 10 : ppNeed.hasEmptyEmergency ? 4 : allowW164Reroll || allowEmergencyPpReroll ? 2 : 3;
     const minCashNeeded =
       wave === 199
         ? rerollCost
