@@ -635,12 +635,13 @@ function scoreRewardItem(
     const isCarryCompat = Boolean(carry && !carry.isFainted() && carry.isFormChangeItemCompatible?.(fcItem));
     if (isCarryCompat) {
       const carryIsPhys = isPhysicalCarryBuild(carry);
+      const isMewtwonite = fcItem === FormChangeItem.MEWTWONITE_X || fcItem === FormChangeItem.MEWTWONITE_Y;
       if (PHYSICAL_DUAL_MEGA_STONES.has(fcItem) && !carryIsPhys) {
-        // Strictly reject wrong Mega X (Rogue tier +75 - 120 = -45) on Special Carry -> wait for Mega Y!
-        score -= 120;
+        // Mewtwo keeps 154 SpA + 190 Atk adaptive Photon Geyser & +100 BST on Mega X -> still take (+80), prefer Mega Y (+120)!
+        // Other dual-Megas (Charizard X / Raichu X) lose SpAtk -> strictly skip (-120) to wait for Mega Y!
+        score += isMewtwonite ? 80 : -120;
       } else if (SPECIAL_DUAL_MEGA_STONES.has(fcItem) && carryIsPhys) {
-        // Strictly reject wrong Mega Y (Rogue tier +75 - 120 = -45) on Physical Carry -> wait for Mega X!
-        score -= 120;
+        score += isMewtwonite ? 80 : -120;
       } else {
         // S++ Carry Mega Stone / Primal Orb / Rusted Sword / Ultra Necrozium Z!
         score += 120;
@@ -931,10 +932,9 @@ export function pickSmartShopAction(
       : 0;
   const wave = battle?.waveIndex ?? 1;
   // Cover EVERY Gym/Boss wave (10, 20, ..., 200), EVERY Rival (8, 25, 55, 95, 145, 195),
-  // EVERY Evil Team Grunt/Admin/Boss (35, 62, 64, 66, 112, 114, 115, 164, 165), and EVERY Elite Four / Champion (182..190)!
+  // Evil Team W66 + Admin/Boss (114, 115, 164, 165), and EVERY Elite Four / Champion (182..190)!
   const upcomingMajorFight =
-    wave % 10 === 9
-    || new Set([7, 24, 34, 54, 61, 63, 65, 94, 111, 113, 114, 144, 163, 164, 181, 183, 185, 187, 194]).has(wave);
+    wave % 10 === 9 || new Set([7, 24, 54, 65, 94, 113, 114, 144, 163, 164, 181, 183, 185, 187, 194]).has(wave);
   // Before major Boss/Evil/Rival/E4 waves, allow buying up to 8 revives/heals so a rich team enters at full 6/6 HP!
   const effectiveMaxPurchases = upcomingMajorFight ? 8 : Math.max(maxShopPurchasesPerWave, slot0Fainted ? 3 : 2);
   const healThreshold = upcomingMajorFight ? 0.85 : 0.55;

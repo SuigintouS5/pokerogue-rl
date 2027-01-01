@@ -1266,9 +1266,9 @@ export function planOptimalAction(
   } else if (phaseName === "SwitchPhase") {
     const battlerCount = battle?.getBattlerCount?.() ?? 1;
     const aliveEnemies = enemyField.filter((e): e is EnemyPokemon => Boolean(e && !e.isFainted()));
-    // Upgrade #1: Use 4-turn Stockfish Alpha-Beta Search for 1v1 forced switches (replaces 1-ply heuristic!)
+    // Upgrade #1: Use 3-turn Stockfish Alpha-Beta Search for 1v1 forced switches (replaces 1-ply heuristic!)
     if (!battle?.double && aliveEnemies.length === 1) {
-      const swAb = runSwitchAlphaBetaSearch(scene, 4, 25, 3500);
+      const swAb = runSwitchAlphaBetaSearch(scene, 3, 20, 2500);
       if (swAb && swAb.candidates.length > 0) {
         for (const c of swAb.candidates) {
           candidates.push({ action: c.action, score: c.score, label: `${c.label} (sw·d${swAb.depthReached})` });
