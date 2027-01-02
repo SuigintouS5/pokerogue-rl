@@ -726,6 +726,10 @@ export function scoreMoveForLearnset(mon: PlayerPokemon, move: any, existingMove
       }
       return 122;
     }
+    if (name === "powder") {
+      // Priority +1 anti-Fire bomb: cancels Eternatus Flamethrower & blows up 25% Max HP!
+      return 120;
+    }
     if (HEAL_MOVES.has(name)) {
       // Allow Calm Mind + Recover / Quiver Dance + Roost on Hyper-Carries (A/B proven +35 Mean waves & +30% W200 WR on Mewtwo!)
       return alreadyHasHeal ? 35 : 115;
@@ -851,6 +855,36 @@ export function scoreMoveForLearnset(mon: PlayerPokemon, move: any, existingMove
     // Signature SE-boost moves (Collision Course, Electro Drift: 1.33x on Super Effective, zero drawbacks!)
     if (mn === "collision course" || mn === "electro drift") {
       p *= 1.15;
+    }
+    // Signature enemy-only AoE & immunity/boost-bypassing moves (Zygarde's 3 ally-safe Ground moves + Core Enforcer / Nihil Light!)
+    if (mn === "thousand arrows" || mn === "nihil light") {
+      p *= 1.32; // Thousand Arrows hits Flying/Levitate + grounds + ally-safe AoE; Nihil Light ignores SpDef boosts + hits Fairy + ally-safe AoE!
+    } else if (mn === "core enforcer") {
+      p *= 1.15; // Ally-safe AoE + suppresses target ability!
+    } else if (mn === "thousand waves" || mn === "land's wrath") {
+      p *= 1.12; // 90 BP ally-safe Ground AoE (strictly safer than Earthquake in Doubles / W200 2v1!)
+    } else if (
+      mn === "precipice blades"
+      || mn === "origin pulse"
+      || mn === "dragon energy"
+      || mn === "eruption"
+      || mn === "water spout"
+      || mn === "astral barrage"
+      || mn === "make it rain"
+      || mn === "heat wave"
+      || mn === "dazzling gleam"
+      || mn === "muddy water"
+      || mn === "hyper voice"
+      || mn === "rock slide"
+      || mn === "blizzard"
+      || mn === "bleakwind storm"
+      || mn === "sandsear storm"
+      || mn === "wildbolt storm"
+      || mn === "springtide storm"
+    ) {
+      p *= 1.06; // Enemy-only AoE: sweeps Double Battles without friendly fire
+    } else if (ALLY_HITTING_AOE_MOVES.has(mn)) {
+      p *= 0.88; // Friendly-fire risk in Doubles & W200 2v1 (prefer Thousand Arrows/Waves/Land's Wrath/High Horsepower/Earth Power over Earthquake!)
     }
     // Drain-healing moves (Bitter Blade, Drain Punch, Oblivion Wing...) sustain Carry across 6v6 Boss gauntlets!
     if (mn === "oblivion wing") {

@@ -707,6 +707,123 @@ export function pickBestPartyTargetForItem(
  * Strongly prioritizes high-power damaging nukes with the LOWEST max PP (e.g., 5-PP Dragon Energy / Fusion Flare / Mist Ball)
  * instead of blindly clicking Move 1!
  */
+/**
+ * Pick the best index into `mon.getLearnableLevelMoves()` for `PartyUiMode.REMEMBER_MOVE_MODIFIER` (Memory Mushroom),
+ * strongly prioritizing STAB/high-BP moves matching `mon`'s CURRENT dominant offensive stat (e.g. Core Enforcer / Earth Power
+ * after Zygarde Mega-evolves from 100 Atk -> 216 SpAtk, or Physical Water moves on Huge Power Mega Starmie!).
+ */
+export function pickBestRememberMoveIndex(mon: PlayerPokemon | undefined): number {
+  if (!mon) {
+    return -1;
+  }
+  const learnable: [number, number, any][] = (mon as any).getLearnableLevelMoves?.() ?? [];
+  if (learnable.length === 0) {
+    return -1;
+  }
+  const currentMoveIds = new Set((mon.getMoveset?.() ?? []).map(pm => pm?.moveId));
+  const rawAtk = mon.stats?.[Stat.ATK] ?? 10;
+  const effAtk = hasHugeOrPurePower(mon) ? rawAtk * 2 : rawAtk;
+  const spatk = mon.stats?.[Stat.SPATK] ?? 10;
+  const wantSpec = spatk > effAtk * 1.15;
+  const wantPhys = effAtk > spatk * 1.15;
+  const monTypes = mon.getTypes?.() ?? [];
+
+  let bestIdx = -1;
+  let bestScore = -1;
+  for (let i = 0; i < learnable.length; i++) {
+    const moveId = learnable[i]?.[1];
+    if (moveId === undefined || currentMoveIds.has(moveId)) {
+      continue;
+    }
+    const mv = allMoves[moveId];
+    if (!mv || mv.category === MoveCategory.STATUS || (mv.power ?? 0) < 60) {
+      continue;
+    }
+    const mn = String(mv.name ?? "").toLowerCase();
+    if (
+      mn === "hyper beam"
+      || mn === "giga impact"
+      || mn === "solar beam"
+      || mn === "focus punch"
+      || mn === "explosion"
+      || mn === "self-destruct"
+      || mn === "fissure"
+      || mn === "sheer cold"
+      || mn === "guillotine"
+      || mn === "horn drill"
+    ) {
+      continue;
+    }
+    const matchesStat =
+      (wantSpec && mv.category === MoveCategory.SPECIAL)
+      || (wantPhys && mv.category === MoveCategory.PHYSICAL)
+      || (!wantSpec && !wantPhys);
+    if (!matchesStat) {
+      continue;
+    }
+    const acc = mv.accuracy > 0 ? Math.min(1, mv.accuracy / 100) : 1.0;
+    const stab = monTypes.includes(mv.type) ? 1.45 : 1.0;
+    const sigBonus =
+      mn === "core enforcer" || mn === "nihil light" || mn === "thousand arrows"
+        ? 45
+        : mn === "earth power" || mn === "thousand waves" || mn === "land's wrath"
+          ? 25
+          : mn === "earthquake" || mn === "surf" || mn === "discharge" || mn === "boomburst"
+            ? -12
+            : 0;
+    const score = (mv.power ?? 0) * acc * stab + sigBonus;
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
+function carryNeedsMemoryMushroomStatFlip(carry: PlayerPokemon | undefined): boolean {
+  if (!carry || carry.isFainted()) {
+    return false;
+  }
+  const rawAtk = carry.stats?.[Stat.ATK] ?? 10;
+  const effAtk = hasHugeOrPurePower(carry) ? rawAtk * 2 : rawAtk;
+  const spatk = carry.stats?.[Stat.SPATK] ?? 10;
+  const strongSpec = spatk > effAtk * 1.35;
+  const strongPhys = effAtk > spatk * 1.35;
+  if (!strongSpec && !strongPhys) {
+    return false;
+  }
+  const remIdx = pickBestRememberMoveIndex(carry);
+  if (remIdx < 0) {
+    return false;
+  }
+  const moveset = carry.getMoveset?.() ?? [];
+  const matchingMoves = moveset.filter(pm => {
+    const mv = pm?.getMove?.();
+    if (!mv || mv.category === MoveCategory.STATUS || (mv.power ?? 0) < 60) {
+      return false;
+    }
+    return strongSpec ? mv.category === MoveCategory.SPECIAL : mv.category === MoveCategory.PHYSICAL;
+  }).length;
+  if (matchingMoves < 2) {
+    return true;
+  }
+  // Also replace a mismatched-category STAB move (e.g. Physical Earthquake on 216-SpAtk Mega Zygarde!)
+  // when a matching-category STAB move of that same type (e.g. Earth Power) is available to remember!
+  const learnable: [number, number, any][] = (carry as any).getLearnableLevelMoves?.() ?? [];
+  const remMove = allMoves[learnable[remIdx]?.[1]];
+  const monTypes = carry.getTypes?.() ?? [];
+  if (remMove && monTypes.includes(remMove.type)) {
+    const hasWrongCatSameStab = moveset.some(pm => {
+      const mv = pm?.getMove?.();
+      return mv && mv.type === remMove.type && mv.category !== MoveCategory.STATUS && mv.category !== remMove.category;
+    });
+    if (hasWrongCatSameStab) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function pickBestMoveIndexForModifier(
   mon: PlayerPokemon | undefined,
   moveFilter?: (move: any) => string | null,
@@ -887,6 +1004,11 @@ function getCarryPpNeed(
       }
       if (isPreBossTopUpWave && rank === 0 && curPp / maxPp < 0.65) {
         preBossTopUp = true;
+      }
+      // On W199 right before Pressure Eternatus, a strong low-PP nuke (e.g. 5-PP Gigaton Hammer / Dragon Energy)
+      // at <=40% PP is a PP emergency so Shop will spend spare cash to reroll for Ether/Elixir!
+      if (wave === 199 && (mv.power ?? 0) >= 80 && maxPp <= 10 && curPp / maxPp <= 0.4) {
+        hasEmptyEmergency = true;
       }
     }
 
@@ -2140,6 +2262,27 @@ export function pickSmartShopAction(
           itemId: extractModifierItemId(opt.type),
           label: `Smart Shop: Mua ${opt.type.name} [PP] (${opt.cost}₽)`,
         };
+      }
+    }
+
+    // Stat-flip Mega recovery (e.g. Mega Zygarde 216 SpAtk with 0 Special moves, or Huge Power Mega Starmie with 0 Physical moves):
+    // Buy Memory Mushroom from Shop to immediately relearn matching STAB moves (Core Enforcer / Earth Power / Liquidation)!
+    if (carryNeedsMemoryMushroomStatFlip(slot0)) {
+      for (let i = 0; i < shopOpts.length; i++) {
+        const opt = shopOpts[i];
+        const text = `${String(opt?.type?.name ?? "")} ${String((opt?.type as any)?.id ?? "")}`.toLowerCase();
+        if (
+          opt?.type
+          && money >= (opt.cost ?? Number.POSITIVE_INFINITY) * 1.25
+          && (text.includes("memory_mushroom") || text.includes("memory mushroom"))
+        ) {
+          return {
+            action: ACTION_RANGES.SHOP_START + Math.min(5, i),
+            shopIndex: i,
+            itemId: extractModifierItemId(opt.type),
+            label: `Smart Shop: Mua ${opt.type.name} [Stat-Flip Fix] (${opt.cost}₽)`,
+          };
+        }
       }
     }
 

@@ -309,6 +309,11 @@ const DOUBLE_ENEMY_AOE_MOVES = new Set([
   "wildbolt storm",
   "origin pulse",
   "precipice blades",
+  "thousand arrows",
+  "thousand waves",
+  "land's wrath",
+  "core enforcer",
+  "nihil light",
   "diamond storm",
   "glaciate",
   "electroweb",
@@ -764,8 +769,35 @@ function calcDamage(
   const effWeather = getEffectiveWeather(weather, attacker, defender);
   const { effType, typeChangeMult } = resolveEffectiveMoveType(attacker, move);
   const bypassGhostImmunity = hasAbility(attacker, "scrappy") || hasAbility(attacker, "mind's eye");
-  const rawEff = typeEff(effType, defender.types, bypassGhostImmunity);
-  let eff = abilityTypeMultiplier(effType, defender, rawEff);
+  let rawEff = typeEff(effType, defender.types, bypassGhostImmunity);
+  // Nihil Light hits Fairy types neutrally (1x instead of 0x immunity, src/data/moves/move.ts:6260)
+  if (
+    move.lowerName === "nihil light"
+    && effType === PokemonType.DRAGON
+    && defender.types.includes(PokemonType.FAIRY)
+  ) {
+    rawEff = 1;
+    for (const dt of defender.types) {
+      if (dt !== PokemonType.FAIRY) {
+        rawEff *= getTypeDamageMultiplier(effType, dt);
+      }
+    }
+  }
+  // Thousand Arrows hits Flying types & Levitate neutrally (ignores Ground immunity and grounds target!)
+  let eff: number;
+  if (move.lowerName === "thousand arrows" && effType === PokemonType.GROUND) {
+    if (defender.types.includes(PokemonType.FLYING)) {
+      rawEff = 1;
+      for (const dt of defender.types) {
+        if (dt !== PokemonType.FLYING) {
+          rawEff *= getTypeDamageMultiplier(effType, dt);
+        }
+      }
+    }
+    eff = rawEff; // Also bypasses Levitate & Air Balloon!
+  } else {
+    eff = abilityTypeMultiplier(effType, defender, rawEff);
+  }
   // Delta Stream (STRONG_WINDS — Wave 195 Mega Rayquaza!): removes Flying-type weaknesses (Ice/Electric/Rock),
   // unless suppressed by Cloud Nine / Air Lock!
   if (
@@ -820,7 +852,12 @@ function calcDamage(
     return 0;
   }
 
-  const ignoreDefStages = hasAbility(attacker, "unaware");
+  const ignoreDefStages =
+    hasAbility(attacker, "unaware")
+    || move.lowerName === "nihil light"
+    || move.lowerName === "sacred sword"
+    || move.lowerName === "chip away"
+    || move.lowerName === "darkest lariat";
   const ignoreAtkStages = hasAbility(defender, "unaware");
 
   const isPhys = move.category === MoveCategory.PHYSICAL;
@@ -2687,10 +2724,23 @@ function getOrderedPlayerActions(
       if (isSetup && (!hasDamagingOption || pMon.hp / pMon.maxHp < 0.45)) {
         continue;
       }
-      // Never use a Physical setup move if we have no usable Physical damaging moves (or vice versa for Special setup!)
+      // Never spam Will-O-Wisp on an already-statused or Fire-type target!
+      if (
+        mv.lowerName === "will-o-wisp"
+        && (eMon.status !== StatusEffect.NONE || eMon.types.includes(PokemonType.FIRE))
+      ) {
+        continue;
+      }
+      // Never use a Physical setup move if we have no usable Atk-scaling Physical damaging moves (exclude Foul Play / Body Press!)
       if (PHYSICAL_SETUP_MOVES.has(mv.lowerName) || isNonGhostCurse) {
         const hasPhysMove = pMon.moves.some(
-          m => m.usable && m.pp > 0 && m.category === MoveCategory.PHYSICAL && m.power > 0,
+          m =>
+            m.usable
+            && m.pp > 0
+            && m.category === MoveCategory.PHYSICAL
+            && m.power > 0
+            && m.lowerName !== "foul play"
+            && m.lowerName !== "body press",
         );
         if (!hasPhysMove || pMon.stats[Stat.SPATK] > pMon.stats[Stat.ATK] * 1.2 || pMon.stages[Stat.ATK] >= 2) {
           continue;
@@ -3087,13 +3137,22 @@ export function runAlphaBetaSearch(
       // For a root Switch into an immunity/4x-resist against the enemy's locked #1 threat (e.g. Tinkaton into Eternabeam!),
       // evaluate Turn 1 against `eMoves[0]` (real Simultaneous-Turn law), while deeper plies stay pure worst-case (no switch loops!).
       let rootEnemyMoves = eMoves.length > 0 ? eMoves : [-1];
-      if (!isMove && eMoves.length > 0) {
+      // Allow 1-turn simultaneous immunity pivot, but block consecutive switch ping-pong when active mon JUST switched in (turnCount <= 1)!
+      if (!isMove && eMoves.length > 0 && rootPMon.turnCount > 1) {
         const swIdx = cand.action - ACTION_RANGES.SWITCH_START;
         const swMon = rootState.playerParty[swIdx];
         const eTopMove = rootEMon.moves[eMoves[0]];
         if (swMon && eTopMove && eTopMove.power > 0 && typeEff(eTopMove.type, swMon.types) <= 0.25) {
           rootEnemyMoves = [eMoves[0]];
         }
+      } else if (
+        pMove?.lowerName === "powder"
+        && eMoves.length > 0
+        && rootEMon.moves[eMoves[0]]?.type === PokemonType.FIRE
+      ) {
+        // Real Simultaneous-Turn law: when enemy's #1 threat is a Fire move (e.g. Flamethrower vs 4x-weak Abomasnow),
+        // enemy cannot "peek" at our Powder and dodge it — Powder cancels Flamethrower & blows up 25% Max HP!
+        rootEnemyMoves = [eMoves[0]];
       }
       let worstHit = Number.POSITIVE_INFINITY;
       for (const emIdx of rootEnemyMoves) {
@@ -3115,12 +3174,15 @@ export function runAlphaBetaSearch(
       }
 
       // Branch 2: MISS (Expectiminimax chance node for <100% accuracy moves!)
+      // CRITICAL: MUST search at the exact same depth (depth - 1) and clamp worstMiss <= worstHit!
+      // Searching miss at depth - 2 caused a severe horizon effect where stopping 1 turn earlier made missing look
+      // +500 pts better than hitting, causing resisted 80%-acc Hydro Pump / 70%-acc Thunder to beat 100%-acc STAB nukes!
       let finalScore = worstHit;
       if (effAcc < 0.999) {
         let worstMiss = Number.POSITIVE_INFINITY;
         for (const emIdx of eMoves.length > 0 ? eMoves : [-1]) {
           const missState = simulateTurn(rootState, cand.action, emIdx, true);
-          const val = searchMax(missState, Math.max(0, depth - 2), Number.NEGATIVE_INFINITY, worstMiss);
+          const val = searchMax(missState, Math.max(0, depth - 1), Number.NEGATIVE_INFINITY, worstMiss);
           if (val < worstMiss) {
             worstMiss = val;
           }
@@ -3131,6 +3193,7 @@ export function runAlphaBetaSearch(
         if (timedOut) {
           break;
         }
+        worstMiss = Math.min(worstMiss, worstHit);
         // Risk-averse expected value: missing a move that causes a wipe heavily penalizes gambling!
         finalScore = effAcc * worstHit + (1 - effAcc) * worstMiss;
       }
@@ -3491,9 +3554,42 @@ function getDoubleSlotActions(
           }
           continue;
         }
+        if (mv.lowerName === "perish song" && isMultiBarBoss) {
+          continue; // Perish Song has failOnBossCondition in PokéRogue (src/data/moves/move.ts:10032)
+        }
         if (isPhysSetup || isSpecSetup || mv.lowerName === "shell smash") {
+          // Never setup when a lone Boss is already in kill range (<=25% HP) so we don't let Eternamax Recover!
+          if (aliveEnemies.length === 1 && aliveEnemies[0].mon.hp / aliveEnemies[0].mon.maxHp <= 0.25) {
+            continue;
+          }
+          // Never suicide-setup if an alive faster enemy can OHKO us before we even move!
+          const mySpd = effStat(pMon, Stat.SPD, false, state.weather);
+          const ohkoByFasterEnemy = aliveEnemies.some(({ mon: em }) => {
+            const eSpd = effStat(em, Stat.SPD, false, state.weather);
+            if (state.trickRoom ? eSpd >= mySpd : eSpd <= mySpd) {
+              return false;
+            }
+            return em.moves.some(
+              emv =>
+                emv.pp > 0
+                && emv.category !== MoveCategory.STATUS
+                && calcDamage(em, emv, pMon, state.weather, state.terrain, false, false, false, true) >= pMon.hp,
+            );
+          });
+          if (ohkoByFasterEnemy) {
+            continue;
+          }
           const hasPhysPp = pMon.moves.some(
-            m => m.usable && m.pp > 0 && m.category === MoveCategory.PHYSICAL && m.power > 0,
+            m =>
+              m.usable
+              && m.pp > 0
+              && m.category === MoveCategory.PHYSICAL
+              && m.power > 0
+              && m.lowerName !== "foul play"
+              && m.lowerName !== "body press"
+              && (!DOUBLE_ALLY_AOE_MOVES.has(m.lowerName)
+                || !ally
+                || calcDamage(pMon, m, ally, state.weather, state.terrain, false) * 0.75 < ally.hp * 0.25),
           );
           const hasSpecPp = pMon.moves.some(
             m => m.usable && m.pp > 0 && m.category === MoveCategory.SPECIAL && m.power > 0,
@@ -3513,7 +3609,7 @@ function getDoubleSlotActions(
           ) {
             continue;
           }
-          actions.push({ action: base + mv.index, label: `${mv.name}${tag}`, hint: 55 });
+          actions.push({ action: base + mv.index, label: `${mv.name}${tag}`, hint: 18 });
         }
         continue;
       }
@@ -3925,6 +4021,10 @@ function simulateDoubleTurn(
         }
         if (!hasAbility(eMon, "magic guard")) {
           eMon.hp = Math.max(0, eMon.hp - Math.floor(eMon.maxHp / 4));
+          if (eMon.bossSegments > 1 && eMon.hp > 0) {
+            const segSize = eMon.maxHp / eMon.bossSegments;
+            eMon.bossSegmentIndex = Math.max(0, Math.ceil(eMon.hp / segSize) - 1);
+          }
         }
         continue;
       }
@@ -4043,7 +4143,14 @@ function evaluateDoubleState(state: DoubleSimState): number {
   for (const s of state.pSlots) {
     if (s >= 0) {
       const m = state.playerParty[s];
-      const hasPhysPp = m.moves.some(mv => mv.pp > 0 && mv.category === MoveCategory.PHYSICAL && mv.power > 0);
+      const hasPhysPp = m.moves.some(
+        mv =>
+          mv.pp > 0
+          && mv.category === MoveCategory.PHYSICAL
+          && mv.power > 0
+          && mv.lowerName !== "foul play"
+          && mv.lowerName !== "body press",
+      );
       const hasSpecPp = m.moves.some(mv => mv.pp > 0 && mv.category === MoveCategory.SPECIAL && mv.power > 0);
       if (m.hp > 0 && (hasPhysPp || hasSpecPp) && m.hp / m.maxHp > 0.5) {
         const mult = (hasMultiBarBoss ? 2.4 : 1.4) * finishBossScale;
@@ -4373,8 +4480,33 @@ export function runDoubleAlphaBetaSearch(
       const acc1 = getSlotActionAcc(1, pair.a1.action);
       const combinedAcc = Math.min(acc0, acc1);
 
+      // Real Simultaneous-Turn law for Powder in Double Battles (e.g. Abomasnow/Magearna baiting Eternamax Flamethrower!):
+      // If either slot clicks Powder on an enemy whose #1 highest-scoring move is Fire, evaluate Turn 1 against rootEResps[0]
+      // instead of letting minimax "peek" at Powder and swap to Cross Poison!
+      const isPowderBaitingFire = (slot: 0 | 1, action: number): boolean => {
+        const pIdx = rootState.pSlots[slot];
+        if (pIdx < 0 || action < 0 || action >= ACTION_RANGES.SWITCH_START || rootEResps.length === 0) {
+          return false;
+        }
+        const isT1 = action >= ACTION_RANGES.MOVE_T1_START;
+        const mvIdx = isT1 ? action - ACTION_RANGES.MOVE_T1_START : action;
+        const mv = rootState.playerParty[pIdx]?.moves[mvIdx];
+        if (mv?.lowerName !== "powder") {
+          return false;
+        }
+        const eSlot: 0 | 1 = isT1 && rootState.eSlots[1] >= 0 ? 1 : 0;
+        const eIdx = rootState.eSlots[eSlot];
+        const topChoice = rootEResps[0][eSlot];
+        if (eIdx < 0 || !topChoice) {
+          return false;
+        }
+        return rootState.enemyParty[eIdx]?.moves[topChoice.moveIdx]?.type === PokemonType.FIRE;
+      };
+      const pairEResps =
+        isPowderBaitingFire(0, pair.a0.action) || isPowderBaitingFire(1, pair.a1.action) ? [rootEResps[0]] : rootEResps;
+
       let worstHit = Number.POSITIVE_INFINITY;
-      for (const [e0c, e1c] of rootEResps) {
+      for (const [e0c, e1c] of pairEResps) {
         const next = simulateDoubleTurn(rootState, pair.a0.action, pair.a1.action, e0c, e1c);
         const val = searchDoubleMax(next, depth - 1, combinedAcc < 0.999 ? Number.NEGATIVE_INFINITY : alpha, worstHit);
         if (val < worstHit) {
@@ -4393,6 +4525,8 @@ export function runDoubleAlphaBetaSearch(
       }
 
       // Upgrade #5: Expectiminimax Hit/Miss chance node for imperfect-accuracy moves in Double Battle!
+      // CRITICAL: MUST search miss at the exact same depth (depth - 1) and clamp worstMiss <= worstHit
+      // so imperfect-accuracy resisted moves (Hydro Pump 80%, Thunder 70%) NEVER get a fake horizon bonus over 100%-acc STAB!
       let finalScore = worstHit;
       if (combinedAcc < 0.999) {
         const missAct0 = acc0 < 0.999 ? -1 : pair.a0.action;
@@ -4400,7 +4534,7 @@ export function runDoubleAlphaBetaSearch(
         let worstMiss = Number.POSITIVE_INFINITY;
         for (const [e0c, e1c] of rootEResps) {
           const missNext = simulateDoubleTurn(rootState, missAct0, missAct1, e0c, e1c);
-          const val = searchDoubleMax(missNext, Math.max(0, depth - 2), Number.NEGATIVE_INFINITY, worstMiss);
+          const val = searchDoubleMax(missNext, Math.max(0, depth - 1), Number.NEGATIVE_INFINITY, worstMiss);
           if (val < worstMiss) {
             worstMiss = val;
           }
@@ -4411,8 +4545,36 @@ export function runDoubleAlphaBetaSearch(
         if (timedOut) {
           break;
         }
+        worstMiss = Math.min(worstMiss, worstHit);
         finalScore = combinedAcc * worstHit + (1 - combinedAcc) * worstMiss;
       }
+
+      // Direct root-state friendly-fire risk penalty: prevents minimax from gambling
+      // "maybe the enemy kills my ally first, so I can freely Earthquake my own Tinkaton/Dragalge!"
+      const calcRootFriendlyFirePenalty = (slot: 0 | 1, action: number): number => {
+        const pIdx = rootState.pSlots[slot];
+        const allyIdx = rootState.pSlots[slot === 0 ? 1 : 0];
+        if (pIdx < 0 || allyIdx < 0 || action < 0 || action >= ACTION_RANGES.SWITCH_START) {
+          return 0;
+        }
+        const attacker = rootState.playerParty[pIdx];
+        const ally = rootState.playerParty[allyIdx];
+        if (!attacker || !ally || attacker.hp <= 0 || ally.hp <= 0) {
+          return 0;
+        }
+        const mvIdx = action >= ACTION_RANGES.MOVE_T1_START ? action - ACTION_RANGES.MOVE_T1_START : action;
+        const mv = attacker.moves[mvIdx];
+        if (!mv || !DOUBLE_ALLY_AOE_MOVES.has(mv.lowerName)) {
+          return 0;
+        }
+        const allyDmg = calcDamage(attacker, mv, ally, rootState.weather, rootState.terrain, false) * 0.75;
+        const ratio = allyDmg / Math.max(1, ally.hp);
+        if (ratio < 0.2) {
+          return 0;
+        }
+        return ratio * 220 + (ratio >= 0.85 ? 360 : 0);
+      };
+      finalScore -= calcRootFriendlyFirePenalty(0, pair.a0.action) + calcRootFriendlyFirePenalty(1, pair.a1.action);
 
       iterPairs.push({ ...pair, score: finalScore });
       if (finalScore > alpha) {
@@ -4421,7 +4583,7 @@ export function runDoubleAlphaBetaSearch(
     }
 
     if (!timedOut && iterPairs.length === bestPairs.length) {
-      iterPairs.sort((a, b) => b.score - a.score);
+      iterPairs.sort((a, b) => (Math.abs(b.score - a.score) < 1e-6 ? b.hint - a.hint : b.score - a.score));
       bestPairs = iterPairs;
       bestDepthReached = depth;
     } else {

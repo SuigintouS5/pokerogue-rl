@@ -38,6 +38,7 @@ import {
   pickBestMoveIndexForModifier,
   pickBestMysteryEncounterOptionIndex,
   pickBestPartyTargetForItem,
+  pickBestRememberMoveIndex,
   pickSmartShopAction,
   pickWeakestPartySlotToRelease,
   resetSmartShopState,
@@ -223,7 +224,10 @@ class HeadlessPokeRogueSession {
         let opt = PartyOption.APPLY;
         if (partyUiMode === PartyUiMode.TM_MODIFIER) {
           opt = PartyOption.TEACH;
-        } else if (partyUiMode === PartyUiMode.MOVE_MODIFIER || partyUiMode === PartyUiMode.REMEMBER_MOVE_MODIFIER) {
+        } else if (partyUiMode === PartyUiMode.REMEMBER_MOVE_MODIFIER) {
+          const remIdx = pickBestRememberMoveIndex(party[bestIdx]);
+          opt = (remIdx >= 0 ? remIdx : 0) as PartyOption;
+        } else if (partyUiMode === PartyUiMode.MOVE_MODIFIER) {
           const moveIdx = pickBestMoveIndexForModifier(party[bestIdx], partyHandler?.moveSelectFilter);
           opt = PartyOption.MOVE_1 + moveIdx;
         } else if (party[bestIdx]?.isFainted?.()) {
