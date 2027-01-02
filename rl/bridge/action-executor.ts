@@ -19,6 +19,38 @@ import { SHOP_OPTIONS_ROW_LIMIT } from "#ui/modifier-select-ui-handler";
 import { canTerastallize } from "#utils/pokemon-utils";
 import { ACTION_RANGES } from "./protocol";
 
+let declinedTmWave = -1;
+const declinedTmMoveIds = new Set<number>();
+let declinedRememberWave = -1;
+
+export function markTmDeclinedThisWave(moveId: number, wave: number): void {
+  if (declinedTmWave !== wave) {
+    declinedTmMoveIds.clear();
+    declinedTmWave = wave;
+  }
+  if (typeof moveId === "number" && moveId >= 0) {
+    declinedTmMoveIds.add(moveId);
+  }
+}
+
+export function markRememberDeclinedThisWave(wave: number): void {
+  declinedRememberWave = wave;
+}
+
+export function isTmDeclinedThisWave(moveId: number, wave: number): boolean {
+  return declinedTmWave === wave && declinedTmMoveIds.has(moveId);
+}
+
+export function isRememberDeclinedThisWave(wave: number): boolean {
+  return declinedRememberWave === wave;
+}
+
+export function resetDeclinedMoveState(): void {
+  declinedTmWave = -1;
+  declinedTmMoveIds.clear();
+  declinedRememberWave = -1;
+}
+
 /**
  * Decide whether to activate Terastallize (`Command.TERA`) alongside the chosen move in `CommandPhase`:
  * - Checks exact PokéRogue legality (`canTerastallize` + `playerTerasUsed + plannedTera < MAX_TERAS_PER_ARENA`)
@@ -354,7 +386,17 @@ export function executeAction(scene: BattleScene, actionId: number): ActionExecu
       }
     }
 
-    // Skip learning move cleanly and synchronously (also remove SelectModifierPhase if triggered by TM/Memory)
+    // Skip learning move cleanly and synchronously (record declined TM/Memory Mushroom so Smart Shop never re-picks it in a loop!)
+    const wave = scene.currentBattle?.waveIndex ?? 0;
+    if (learnMoveType === 2) {
+      declinedRememberWave = wave;
+    } else if (typeof moveId === "number" && moveId >= 0) {
+      if (declinedTmWave !== wave) {
+        declinedTmMoveIds.clear();
+        declinedTmWave = wave;
+      }
+      declinedTmMoveIds.add(moveId);
+    }
     if (learnMoveType === 1 || learnMoveType === 2) {
       scene.phaseManager.tryRemovePhase("SelectModifierPhase");
     }

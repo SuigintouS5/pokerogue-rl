@@ -27,7 +27,14 @@ import { getPlayerShopModifierTypeOptionsForWave, type ModifierTypeOption } from
 import { SHOP_OPTIONS_ROW_LIMIT } from "#ui/modifier-select-ui-handler";
 import { NumberHolder } from "#utils/common";
 import { getPokemonSpecies } from "#utils/pokemon-utils";
-import { executeAction } from "./action-executor";
+import {
+  executeAction,
+  isRememberDeclinedThisWave,
+  isTmDeclinedThisWave,
+  markRememberDeclinedThisWave,
+  markTmDeclinedThisWave,
+  resetDeclinedMoveState,
+} from "./action-executor";
 import { ACTION_RANGES } from "./protocol";
 
 // X-Items last 5 waves in PokéRogue -> widen pickup window to 4 waves before every Major Boss!
@@ -190,6 +197,7 @@ export function resetSmartShopState(): void {
   lastSelectedRewardStat = undefined;
   lastSelectedRewardMoveType = undefined;
   lastAutoTransferWave = -1;
+  resetDeclinedMoveState();
 }
 
 /**
@@ -2267,7 +2275,7 @@ export function pickSmartShopAction(
 
     // Stat-flip Mega recovery (e.g. Mega Zygarde 216 SpAtk with 0 Special moves, or Huge Power Mega Starmie with 0 Physical moves):
     // Buy Memory Mushroom from Shop to immediately relearn matching STAB moves (Core Enforcer / Earth Power / Liquidation)!
-    if (carryNeedsMemoryMushroomStatFlip(slot0)) {
+    if (!isRememberDeclinedThisWave(wave) && carryNeedsMemoryMushroomStatFlip(slot0)) {
       for (let i = 0; i < shopOpts.length; i++) {
         const opt = shopOpts[i];
         const text = `${String(opt?.type?.name ?? "")} ${String((opt?.type as any)?.id ?? "")}`.toLowerCase();
@@ -2276,6 +2284,7 @@ export function pickSmartShopAction(
           && money >= (opt.cost ?? Number.POSITIVE_INFINITY) * 1.25
           && (text.includes("memory_mushroom") || text.includes("memory mushroom"))
         ) {
+          markRememberDeclinedThisWave(wave);
           return {
             action: ACTION_RANGES.SHOP_START + Math.min(5, i),
             shopIndex: i,
@@ -2320,6 +2329,16 @@ export function pickSmartShopAction(
   for (let i = 0; i < Math.min(6, rewardOptions.length); i++) {
     const opt = rewardOptions[i];
     if (!opt?.type) {
+      continue;
+    }
+    const optMoveId = (opt.type as any)?.moveId;
+    const optText = `${String(opt.type.name ?? "")} ${String((opt.type as any).id ?? "")}`.toLowerCase();
+    // Never re-pick a TM or Memory Mushroom that LearnMovePhase already declined on this wave (prevents SelectModifierPhase <-> LearnMovePhase infinite loop!)
+    if (
+      (typeof optMoveId === "number" && isTmDeclinedThisWave(optMoveId, wave))
+      || (isRememberDeclinedThisWave(wave)
+        && (optText.includes("memory_mushroom") || optText.includes("memory mushroom")))
+    ) {
       continue;
     }
     const score = scoreRewardItem(
@@ -2395,6 +2414,15 @@ export function pickSmartShopAction(
 
   if (bestRewardIdx >= 0) {
     const chosenType = rewardOptions[bestRewardIdx].type as any;
+    const chosenMoveId = chosenType?.moveId;
+    const chosenText = `${String(chosenType?.name ?? "")} ${String(chosenType?.id ?? "")}`.toLowerCase();
+    // Mark TM / Memory Mushroom as attempted on this wave immediately so if LearnMovePhase declines OR auto-aborts
+    // and returns to SelectModifierPhase, Smart Shop will NEVER pick the exact same TM/Mushroom again!
+    if (typeof chosenMoveId === "number" && chosenMoveId >= 0) {
+      markTmDeclinedThisWave(chosenMoveId, wave);
+    } else if (chosenText.includes("memory_mushroom") || chosenText.includes("memory mushroom")) {
+      markRememberDeclinedThisWave(wave);
+    }
     const itemId = extractModifierItemId(chosenType);
     const ctorLower = String(chosenType?.constructor?.name ?? "").toLowerCase();
     const vitaminStat =

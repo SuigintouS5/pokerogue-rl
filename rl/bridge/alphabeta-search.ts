@@ -4,6 +4,7 @@ import { getTypeDamageMultiplier } from "#data/type";
 import { BattlerTagType } from "#enums/battler-tag-type";
 import { BerryType } from "#enums/berry-type";
 import { MoveCategory } from "#enums/move-category";
+import { MoveFlags } from "#enums/move-flags";
 import { PokemonType } from "#enums/pokemon-type";
 import { Stat } from "#enums/stat";
 import { StatusEffect } from "#enums/status-effect";
@@ -32,6 +33,8 @@ interface SimMove {
   pp: number;
   maxPp: number;
   usable: boolean;
+  flags: number;
+  hasSecondaryEffect: boolean;
 }
 
 interface SimMon {
@@ -91,6 +94,7 @@ interface SimMon {
   critBoost: number;
   hasItem: boolean;
   turnCount: number;
+  supremeOverlordMult: number;
   typeBoosts: Record<number, number>;
   moves: SimMove[];
 }
@@ -103,6 +107,7 @@ interface SimState {
   weather: WeatherType;
   terrain: TerrainType;
   trickRoom: boolean;
+  isEternatusPhase1?: boolean;
   playerReflect: boolean;
   playerLightScreen: boolean;
   playerTailwind: boolean;
@@ -875,6 +880,9 @@ function calcDamage(
     if (isPhys && (hasAbility(attacker, "huge power") || hasAbility(attacker, "pure power"))) {
       atk *= 2.0;
     }
+    if (isPhys && hasAbility(attacker, "gorilla tactics")) {
+      atk *= 1.5;
+    }
     // Paradox signature offensive boosts: Orichalcum Pulse (+33% Atk in Sun), Hadron Engine (+33% SpAtk in Electric Terrain)
     if (
       isPhys
@@ -884,6 +892,12 @@ function calcDamage(
       atk *= 1.3333;
     } else if (!isPhys && hasAbility(attacker, "hadron engine") && terrain === TerrainType.ELECTRIC) {
       atk *= 1.3333;
+    }
+    // Treasures of Ruin defensive auras: Tablets of Ruin (-25% foe Atk), Vessel of Ruin (-25% foe SpAtk)
+    if (isPhys && hasAbility(defender, "tablets of ruin") && !hasAbility(attacker, "tablets of ruin")) {
+      atk *= 0.75;
+    } else if (!isPhys && hasAbility(defender, "vessel of ruin") && !hasAbility(attacker, "vessel of ruin")) {
+      atk *= 0.75;
     }
   }
   const defenderBlocksCrit =
@@ -897,6 +911,16 @@ function calcDamage(
   // Always-Crit moves (Wicked Blow, Flower Trick, Surging Strikes, or Stage 3+ Focus Energy + High-Crit!) ignore positive Def/SpDef boosts!
   const ignorePosDef = isAlwaysCrit && (defender.stages[defStatIdx] ?? 0) > 0;
   let def = effStat(defender, defStatIdx, ignoreDefStages || ignorePosDef);
+  // Treasures of Ruin offensive auras: Sword of Ruin (-25% foe Def), Beads of Ruin (-25% foe SpDef)
+  if (defStatIdx === Stat.DEF && hasAbility(attacker, "sword of ruin") && !hasAbility(defender, "sword of ruin")) {
+    def *= 0.75;
+  } else if (
+    defStatIdx === Stat.SPDEF
+    && hasAbility(attacker, "beads of ruin")
+    && !hasAbility(defender, "beads of ruin")
+  ) {
+    def *= 0.75;
+  }
   // Audit Fix: Gen 9 Weather defense boosts (Snow +50% Ice Def, Sandstorm +50% Rock SpDef, suppressed by Cloud Nine/Air Lock!)
   if (effWeather === WeatherType.SNOW && defStatIdx === Stat.DEF && defender.types.includes(PokemonType.ICE)) {
     def *= 1.5;
@@ -941,6 +965,40 @@ function calcDamage(
   if (hasAbility(attacker, "water bubble") && move.type === PokemonType.WATER) {
     power *= 2.0;
   }
+  // High-impact offensive ability multipliers (using real MoveFlags bitmask!)
+  if (hasAbility(attacker, "sharpness") && (move.flags & MoveFlags.SLICING_MOVE) !== 0) {
+    power *= 1.5;
+  }
+  if (hasAbility(attacker, "strong jaw") && (move.flags & MoveFlags.BITING_MOVE) !== 0) {
+    power *= 1.5;
+  }
+  if (hasAbility(attacker, "mega launcher") && (move.flags & MoveFlags.PULSE_MOVE) !== 0) {
+    power *= 1.5;
+  }
+  if (hasAbility(attacker, "tough claws") && (move.flags & MoveFlags.MAKES_CONTACT) !== 0) {
+    power *= 1.3;
+  }
+  if (hasAbility(attacker, "sheer force") && move.hasSecondaryEffect) {
+    power *= 1.3;
+  }
+  if (hasAbility(attacker, "punk rock") && (move.flags & MoveFlags.SOUND_BASED) !== 0) {
+    power *= 1.3;
+  }
+  if (hasAbility(attacker, "iron fist") && (move.flags & MoveFlags.PUNCHING_MOVE) !== 0) {
+    power *= 1.2;
+  }
+  if (hasAbility(attacker, "reckless") && (move.flags & MoveFlags.RECKLESS_MOVE) !== 0) {
+    power *= 1.2;
+  }
+  if (hasAbility(attacker, "transistor") && effType === PokemonType.ELECTRIC) {
+    power *= 1.5;
+  }
+  if (hasAbility(attacker, "dragon's maw") && effType === PokemonType.DRAGON) {
+    power *= 1.5;
+  }
+  if (hasAbility(attacker, "supreme overlord") && attacker.supremeOverlordMult > 1) {
+    power *= attacker.supremeOverlordMult;
+  }
   // 2-turn charge moves give the opponent a free turn before firing (unless Sun for Solar Beam/Blade or Rain for Electro Shot)
   const isTwoTurn =
     TWO_TURN_CHARGE_MOVES.has(move.lowerName)
@@ -983,6 +1041,10 @@ function calcDamage(
   // Tinted Lens doubles resisted moves
   if (hasAbility(attacker, "tinted lens") && eff < 1.0) {
     specialMult *= 2.0;
+  }
+  // Punk Rock halves incoming sound-based damage
+  if (!ignoreDefAb && hasAbility(defender, "punk rock") && (move.flags & MoveFlags.SOUND_BASED) !== 0) {
+    specialMult *= 0.5;
   }
   // Defensive damage-halving abilities (Multiscale, Shadow Shield, Fur Coat, Ice Scales, Fluffy, Filter, Water Bubble)
   if (!ignoreDefAb) {
@@ -1117,6 +1179,7 @@ function cloneState(s: SimState): SimState {
     weather: s.weather,
     terrain: s.terrain,
     trickRoom: s.trickRoom,
+    isEternatusPhase1: s.isEternatusPhase1,
     playerReflect: s.playerReflect,
     playerLightScreen: s.playerLightScreen,
     playerTailwind: s.playerTailwind,
@@ -1192,6 +1255,8 @@ function snapshotMon(
       pp: curPp,
       maxPp,
       usable,
+      flags: Number((mv as any).flags ?? 0),
+      hasSecondaryEffect: (mv.chance ?? 0) > 0,
     });
   }
 
@@ -1333,16 +1398,26 @@ function snapshotMon(
   const cursed = Boolean((mon as any).getTag?.(BattlerTagType.CURSED));
   const saltCured = Boolean((mon as any).getTag?.(BattlerTagType.SALT_CURED));
   const encoreTag = (mon as any).getTag?.(BattlerTagType.ENCORE) as any;
+  const gorillaTag = (mon as any).getTag?.(BattlerTagType.GORILLA_TACTICS) as any;
   let encoredMoveIdx = -1;
-  if (encoreTag && typeof encoreTag.moveId === "number") {
+  const lockedTagMoveId =
+    typeof encoreTag?.moveId === "number"
+      ? encoreTag.moveId
+      : typeof gorillaTag?.moveId === "number"
+        ? gorillaTag.moveId
+        : -1;
+  if (lockedTagMoveId >= 0) {
     const rawMoves = mon.getMoveset?.() ?? [];
     for (let mi = 0; mi < rawMoves.length; mi++) {
-      if (rawMoves[mi]?.moveId === encoreTag.moveId) {
+      if (rawMoves[mi]?.moveId === lockedTagMoveId) {
         encoredMoveIdx = mi;
         break;
       }
     }
   }
+  const ownParty = mon.isPlayer?.() ? (scene.getPlayerParty?.() ?? []) : (scene.getEnemyParty?.() ?? []);
+  const faintedAllies = Math.min(5, ownParty.filter(p => p && p !== mon && p.isFainted?.()).length);
+  const supremeOverlordMult = 1 + 0.1 * faintedAllies;
   const subTag = (mon as any).getTag?.(BattlerTagType.SUBSTITUTE) as any;
   const substituteHp = subTag ? Math.max(1, Number(subTag.hp ?? Math.floor(maxHp * 0.25))) : 0;
   const perishTag = (mon as any).getTag?.(BattlerTagType.PERISH_SONG) as any;
@@ -1432,6 +1507,7 @@ function snapshotMon(
     critBoost: scopeLensStacks + ((mon as any).getTag?.(BattlerTagType.CRIT_BOOST) ? 2 : 0),
     hasItem,
     turnCount: Math.max(1, Number((mon as any).summonData?.waveTurnCount ?? (mon as any).turnCount ?? 1)),
+    supremeOverlordMult,
     typeBoosts,
     moves,
   };
@@ -1555,6 +1631,8 @@ function buildInitialState(scene: BattleScene): SimState | null {
   const terrain: TerrainType = (scene.arena?.terrain?.terrainType as TerrainType | undefined) ?? TerrainType.NONE;
   const arenaFlags = readArenaFlags(scene);
 
+  const isEternatusPhase1 = (scene.currentBattle?.waveIndex ?? 0) === 200 && !scene.currentBattle?.double;
+
   return {
     playerParty,
     enemyParty,
@@ -1563,6 +1641,7 @@ function buildInitialState(scene: BattleScene): SimState | null {
     weather,
     terrain,
     trickRoom: arenaFlags.trickRoom,
+    isEternatusPhase1,
     playerReflect: arenaFlags.playerReflect,
     playerLightScreen: arenaFlags.playerLightScreen,
     playerTailwind: arenaFlags.playerTailwind,
@@ -1601,6 +1680,10 @@ function applyMoveEffect(
       attacker.leppaBerries--;
       move.pp = Math.min(move.maxPp, 10);
     }
+  }
+  // Gorilla Tactics Choice-locks the user into the first move used until switch-out!
+  if (hasAbility(attacker, "gorilla tactics") && attacker.encoredMoveIdx < 0) {
+    attacker.encoredMoveIdx = move.index;
   }
 
   // Group 2: Self-KO moves (Explosion, Self-Destruct, Misty Explosion, Final Gambit, Memento) KO the user!
@@ -2421,9 +2504,32 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
     }
   }
 
-  // Free switch-in on faint (captures tactical sacrifice / free switch + entry weather/terrain + Stealth Rock/Spikes!)
+  // Free switch-in on faint: predict real Trainer AI sending out the strongest counter against pMon!
   if (eMon.hp <= 0) {
-    const nextE = next.enemyParty.findIndex(m => m.hp > 0);
+    let nextE = -1;
+    let bestThreat = -1;
+    for (let i = 0; i < next.enemyParty.length; i++) {
+      const cand = next.enemyParty[i];
+      if (!cand || cand.hp <= 0) {
+        continue;
+      }
+      if (nextE < 0) {
+        nextE = i;
+      }
+      if (pMon.hp > 0) {
+        let candThreat = 0;
+        for (const emv of cand.moves) {
+          if (emv.pp > 0 && emv.category !== MoveCategory.STATUS && emv.power > 0) {
+            const d = calcDamage(cand, emv, pMon, next.weather, next.terrain, false, false, false, true);
+            candThreat = Math.max(candThreat, d / Math.max(1, pMon.hp));
+          }
+        }
+        if (candThreat > bestThreat) {
+          bestThreat = candThreat;
+          nextE = i;
+        }
+      }
+    }
     if (nextE >= 0) {
       next.eActive = nextE;
       const newE = next.enemyParty[nextE];
@@ -2581,6 +2687,10 @@ function evaluateState(state: SimState): number {
   }
 
   if (eAlive === 0) {
+    // W200 Eternatus Phase 1 is immediately followed by 2v1 Eternamax Phase 2 — heavily value keeping HP/alive/PP!
+    if (state.isEternatusPhase1) {
+      return 10000 + pHpSum * 900 + pAlive * 520 - state.turns * 35 - state.ppSpent * 12;
+    }
     // Victory: heavily reward remaining HP, alive count, fewest turns, and least PP spent!
     return 10000 + pHpSum * 450 + pAlive * 220 - state.turns * 40 - state.ppSpent * 6;
   }
@@ -2720,8 +2830,8 @@ function getOrderedPlayerActions(
         || SPECIAL_SETUP_MOVES.has(mv.lowerName)
         || mv.lowerName === "shell smash"
         || isNonGhostCurse;
-      // Never suicide-setup when walled (0 damage to enemy) or at low HP (<45%)!
-      if (isSetup && (!hasDamagingOption || pMon.hp / pMon.maxHp < 0.45)) {
+      // Never suicide-setup when walled (0 damage to enemy), at low HP (<45%), or Choice-locked by Gorilla Tactics!
+      if (isSetup && (!hasDamagingOption || pMon.hp / pMon.maxHp < 0.45 || hasAbility(pMon, "gorilla tactics"))) {
         continue;
       }
       // Never spam Will-O-Wisp on an already-statused or Fire-type target!
@@ -3558,6 +3668,10 @@ function getDoubleSlotActions(
           continue; // Perish Song has failOnBossCondition in PokéRogue (src/data/moves/move.ts:10032)
         }
         if (isPhysSetup || isSpecSetup || mv.lowerName === "shell smash") {
+          // Never Choice-lock a Gorilla Tactics user into a Setup move!
+          if (hasAbility(pMon, "gorilla tactics")) {
+            continue;
+          }
           // Never setup when a lone Boss is already in kill range (<=25% HP) so we don't let Eternamax Recover!
           if (aliveEnemies.length === 1 && aliveEnemies[0].mon.hp / aliveEnemies[0].mon.maxHp <= 0.25) {
             continue;
@@ -3741,6 +3855,9 @@ function applyDoubleMove(
   const isEnemyAoe = isAllyAoe || DOUBLE_ENEMY_AOE_MOVES.has(move.lowerName);
 
   if (isEnemyAoe) {
+    if (hasAbility(attacker, "gorilla tactics") && attacker.encoredMoveIdx < 0) {
+      attacker.encoredMoveIdx = move.index;
+    }
     const aliveOpps = allOpponents.filter(m => m.hp > 0);
     const totalTargets = aliveOpps.length + (isAllyAoe && ally && ally.hp > 0 ? 1 : 0);
     const spreadMult = totalTargets > 1 ? 0.75 : 1.0;
@@ -4351,7 +4468,25 @@ export function runDoubleAlphaBetaSearch(
   const makeDoubleStateKey = (st: DoubleSimState): string => {
     const pHps = st.playerParty.map(m => Math.round((m.hp / m.maxHp) * 16)).join(",");
     const eHps = st.enemyParty.map(m => Math.round((m.hp / m.maxHp) * 16)).join(",");
-    return `${st.pSlots[0]},${st.pSlots[1]}|${st.eSlots[0]},${st.eSlots[1]}|${pHps}|${eHps}|${st.turns}`;
+    const pTags = st.pSlots
+      .map(s => {
+        if (s < 0) {
+          return "-";
+        }
+        const m = st.playerParty[s];
+        return `${m.stages[1]},${m.stages[3]},${m.stages[5]},${m.status},${m.encoredMoveIdx}`;
+      })
+      .join(";");
+    const eTags = st.eSlots
+      .map(s => {
+        if (s < 0) {
+          return "-";
+        }
+        const m = st.enemyParty[s];
+        return `${m.stages[1]},${m.stages[2]},${m.stages[3]},${m.stages[4]},${m.status},${m.seeded ? 1 : 0},${m.bossSegmentIndex}`;
+      })
+      .join(";");
+    return `${st.pSlots[0]},${st.pSlots[1]}|${st.eSlots[0]},${st.eSlots[1]}|${pHps}|${eHps}|${pTags}|${eTags}|${st.weather},${st.terrain}|${st.turns}`;
   };
 
   const searchDoubleMax = (state: DoubleSimState, depth: number, alpha: number, beta: number): number => {
