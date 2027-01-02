@@ -48,6 +48,7 @@ export interface RlResetRequest {
   auto_gacha?: boolean;
   gacha_machine?: "move_up" | "legendary_up" | "shiny_up";
   meta_save_path?: string;
+  debug_trace?: boolean;
 }
 
 export interface RlStepRequest {
@@ -88,6 +89,7 @@ export interface RlStepResponse {
     unlocked_egg_moves?: number;
     eggs_pulled?: number;
     chosen_action?: number;
+    debug?: Record<string, unknown>;
   };
 }
 
@@ -97,6 +99,7 @@ export interface RlInferenceResponse {
   top_actions: Array<{
     action: number;
     prob: number;
+    score?: number;
     label: string;
   }>;
 }

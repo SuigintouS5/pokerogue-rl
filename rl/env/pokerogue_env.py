@@ -212,6 +212,8 @@ class PokeRogueEnv(gym.Env):
         }
         if self.meta_save_path:
             payload["meta_save_path"] = self.meta_save_path
+        if options and options.get("debug_trace"):
+            payload["debug_trace"] = True
 
         # Auto-recover from occasional headless worker timeouts/crashes without killing long training runs
         last_err: Exception | None = None

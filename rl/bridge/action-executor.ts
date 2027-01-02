@@ -22,6 +22,12 @@ import { ACTION_RANGES } from "./protocol";
 let declinedTmWave = -1;
 const declinedTmMoveIds = new Set<number>();
 let declinedRememberWave = -1;
+let lastPlayerSwitchWave = -1;
+let lastPlayerSwitchTurn = -99;
+
+export function wasPlayerSwitchLastTurn(wave: number, turn: number): boolean {
+  return lastPlayerSwitchWave === wave && turn - lastPlayerSwitchTurn <= 1 && turn >= lastPlayerSwitchTurn;
+}
 
 export function markTmDeclinedThisWave(moveId: number, wave: number): void {
   if (declinedTmWave !== wave) {
@@ -49,6 +55,8 @@ export function resetDeclinedMoveState(): void {
   declinedTmWave = -1;
   declinedTmMoveIds.clear();
   declinedRememberWave = -1;
+  lastPlayerSwitchWave = -1;
+  lastPlayerSwitchTurn = -99;
 }
 
 /**
@@ -198,6 +206,8 @@ export function executeAction(scene: BattleScene, actionId: number): ActionExecu
       const slot = actionId - ACTION_RANGES.SWITCH_START;
       const ok = cmdPhase.handleCommand(Command.POKEMON, slot, false);
       if (ok) {
+        lastPlayerSwitchWave = scene.currentBattle?.waveIndex ?? -1;
+        lastPlayerSwitchTurn = scene.currentBattle?.turn ?? -99;
         return { executed: true };
       }
       // Fallback to first usable move if trapped

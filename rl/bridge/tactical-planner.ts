@@ -634,6 +634,8 @@ const RECHARGE_OR_CHARGE_MOVES = new Set([
   "dig",
   "dive",
   "bounce",
+  "shadow force",
+  "phantom force",
   "future sight",
   "doom desire",
 ]);
@@ -960,6 +962,14 @@ export function scoreMoveForLearnset(mon: PlayerPokemon, move: any, existingMove
     if (HEAVY_SELF_DROP_MOVES.has(mn)) {
       p *= 0.72;
     }
+    // Freezy Frost wipes ALL stat boosts on the field (including the user's own Calm Mind / Nasty Plot boosts!):
+    // On setup sweepers (e.g. Calm Mind Kyogre), prefer clean 90-BP 100%-acc Ice Beam over Freezy Frost!
+    if (
+      mn === "freezy frost"
+      && existingMoves.some(em => em && em !== move && SETUP_MOVES.has(String(em.name ?? "").toLowerCase()))
+    ) {
+      p *= 0.85;
+    }
     return p;
   };
   const getMoveEffRating = (mv: any): number => {
@@ -1085,16 +1095,43 @@ export function planOptimalAction(
           }
           const pHpRatio = Math.max(0, actingMon.hp) / Math.max(1, actingMon.getMaxHp?.() ?? 1);
           const battleTurn: number = (battle as any)?.turn ?? 1;
-          // Guard against Poké Ball suicide loops (e.g. throwing 12 Great Balls at a full-HP Shiny until our Carry dies!):
-          // Never throw a non-Master Ball below 45% HP, and cap full-HP throws to Turn <= 3 (weaken/KO after 3 misses).
-          const safeToThrowBall = pHpRatio >= 0.45 && (targetHpRatio <= 0.35 ? battleTurn <= 5 : battleTurn <= 3);
+          // Guard against Poké Ball suicide loops (especially W191-199 The End Paradox gauntlet!):
+          // - In The End (W191-199), NEVER throw non-Master Balls at full-HP Paradox mons (>35% HP);
+          //   weaken them to <=35% HP first (while healthy >=65% HP) before throwing!
+          const endGauntletBlock = wave >= 191 && (targetHpRatio > 0.35 || pHpRatio < 0.65);
+          // For hyper-offensive OHKO Carries (e.g. Groudon) whose attacks 1-shot wild mons before they ever drop
+          // to <=35% HP: if party < 6 on W40..W190, allow 1 full-HP Ultra/Rogue Ball on Turn 1 at a strong wild mon!
+          const hasGoodBall = (counts[PokeballType.ULTRA_BALL] ?? 0) > 0 || (counts[PokeballType.ROGUE_BALL] ?? 0) > 0;
+          const ohkoFillPartyCatch =
+            party.length < 6
+            && wave >= 40
+            && wave < 191
+            && battleTurn <= 1
+            && pHpRatio >= 0.7
+            && hasGoodBall
+            && catchEval.score >= 55
+            && (actingMon.getMoveset?.() ?? []).some(pm => {
+              const mv = pm?.getMove?.();
+              const maxPp = Math.max(1, pm?.getMovePp?.() ?? mv?.pp ?? 1);
+              const curPp = Math.max(0, maxPp - (pm?.ppUsed ?? 0));
+              return (
+                mv
+                && mv.category !== MoveCategory.STATUS
+                && (mv.power ?? 0) > 0
+                && curPp > 0
+                && estimateMoveDamage(actingMon, mv, target, false) >= target.hp
+              );
+            });
+          const safeToThrowBall =
+            !endGauntletBlock && pHpRatio >= 0.45 && (targetHpRatio <= 0.35 ? battleTurn <= 5 : battleTurn <= 3);
           if (
             catchEval.shouldCatch
             && safeToThrowBall
-            && (targetHpRatio <= 0.35 || catchEval.score >= 115)
+            && (targetHpRatio <= 0.35 || catchEval.score >= 115 || ohkoFillPartyCatch)
             && !isBoss
           ) {
-            for (let b = 3; b >= 0; b--) {
+            const minBallTier = ohkoFillPartyCatch && targetHpRatio > 0.35 && catchEval.score < 115 ? 2 : 0;
+            for (let b = 3; b >= minBallTier; b--) {
               if ((counts[POKEBALL_TIERS[b]] ?? 0) > 0) {
                 return {
                   action: ACTION_RANGES.BALL_T0_START + b,
@@ -1132,6 +1169,7 @@ export function planOptimalAction(
             top_actions: top3.map((c, idx) => ({
               action: c.action,
               prob: Math.round((exps[idx] / sumExp) * 1000) / 1000,
+              score: Math.round(c.score * 10) / 10,
               label: idx === 0 ? `${c.label}${statsTag}` : c.label,
             })),
           };
@@ -1177,6 +1215,7 @@ export function planOptimalAction(
             top_actions: top3.map((c, idx) => ({
               action: c.action,
               prob: Math.round((exps[idx] / sumExp) * 1000) / 1000,
+              score: Math.round(c.score * 10) / 10,
               label: idx === 0 ? `${c.label}${statsTag}` : c.label,
             })),
           };
@@ -1546,6 +1585,9 @@ export function planOptimalAction(
       }
     }
     if (candidates.length === 0) {
+      const isMajorBossSwitch =
+        (battle?.waveIndex ?? 0) === 200 || aliveEnemies.some(e => ((e as any).bossSegments ?? 0) >= 4);
+      const mainBoss = aliveEnemies[0];
       for (let i = battlerCount; i < party.length && i < 6; i++) {
         const bench = party[i];
         if (!bench || bench.isFainted() || bench.isOnField?.()) {
@@ -1561,6 +1603,39 @@ export function planOptimalAction(
         // Never send out a 0-PP / Curse-only bench mon in Wave 200 Eternamax ahead of live attackers!
         if (!benchHasAttackPp) {
           matchup -= 500;
+        }
+        // Against Wave 200 Eternamax / multi-bar Raid Bosses, strongly prioritize actual DPS & Boss DoTs
+        // over passive resists (prevents sending ~2% dmg Swalot ahead of 2x-SE Great Tusk / Xatu!).
+        if (isMajorBossSwitch && mainBoss) {
+          const bossMaxHp = Math.max(1, mainBoss.getMaxHp?.() ?? 1);
+          let bestBossDmgPct = 0;
+          let hasBossUtil = false;
+          for (const pm of bench.getMoveset?.() ?? []) {
+            const mv = pm?.getMove?.();
+            const maxPp = Math.max(1, pm?.getMovePp?.() ?? mv?.pp ?? 1);
+            const curPp = Math.max(0, maxPp - (pm?.ppUsed ?? 0));
+            if (!mv || curPp <= 0) {
+              continue;
+            }
+            const mn = String(mv.name ?? "").toLowerCase();
+            if (
+              mn === "sappy seed"
+              || mn === "leech seed"
+              || mn === "salt cure"
+              || mn === "powder"
+              || (mn === "curse" && (bench.getTypes?.() ?? []).includes(PokemonType.GHOST))
+            ) {
+              hasBossUtil = true;
+            }
+            if (mv.category !== MoveCategory.STATUS && (mv.power ?? 0) > 0) {
+              const est = estimateMoveDamage(bench, mv, mainBoss, false);
+              const pct = Math.min(0.4, est / bossMaxHp);
+              if (pct > bestBossDmgPct) {
+                bestBossDmgPct = pct;
+              }
+            }
+          }
+          matchup += bestBossDmgPct * 420 + (hasBossUtil ? 95 : 0);
         }
         candidates.push({
           action: ACTION_RANGES.SWITCH_START + i,
@@ -1645,6 +1720,7 @@ export function planOptimalAction(
     top_actions: top3.map((c, idx) => ({
       action: c.action,
       prob: Math.round((exps[idx] / sumExp) * 1000) / 1000,
+      score: Math.round(c.score * 10) / 10,
       label: c.label,
     })),
   };

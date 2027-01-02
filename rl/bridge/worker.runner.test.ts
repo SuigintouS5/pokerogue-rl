@@ -5,8 +5,11 @@ import { BattleStyle } from "#enums/battle-style";
 import { Button } from "#enums/buttons";
 import { GameModes } from "#enums/game-modes";
 import { MysteryEncounterType } from "#enums/mystery-encounter-type";
+import { Nature } from "#enums/nature";
 import { PartyUiMode } from "#enums/party-ui-mode";
 import { SpeciesId } from "#enums/species-id";
+import { Stat } from "#enums/stat";
+import { StatusEffect } from "#enums/status-effect";
 import { UiMode } from "#enums/ui-mode";
 import { getPlayerShopModifierTypeOptionsForWave } from "#modifiers/modifier-type";
 import { SelectStarterPhase } from "#phases/select-starter-phase";
@@ -74,7 +77,7 @@ class HeadlessPokeRogueSession {
   private maxRetries = 0;
   private retriesUsedOnWave = 0;
   private waveSnapIndex = 0;
-  private waveStartSnap: any = null;
+  private waveStartSnap: string | null = null;
   private bannedByTurn = new Map<number, Set<number>>();
   private waveTurnActions: Array<{ turn: number; action: number; aliveBefore: number }> = [];
   private waveTurnCounter = 0;
@@ -94,9 +97,116 @@ class HeadlessPokeRogueSession {
   private gachaMachine: GachaMachineName = "move_up";
   private metaSavePath: string | null = null;
   private metaSnap: MetaProgressionSnapshot | null = null;
+  private debugTrace = false;
+  private pendingShopEvents: Array<{ wave: number; money: number; label: string }> = [];
 
   constructor() {
     this.phaserGame = new Phaser.Game({ type: Phaser.HEADLESS });
+  }
+
+  private captureFieldSnapshot(fieldIndex: number, phaseName: string): Record<string, unknown> {
+    const scene = this.game.scene;
+    const battle = scene.currentBattle;
+    const formatStages = (mon: any): Record<string, number> | undefined => {
+      const st = mon?.summonData?.stages as number[] | undefined;
+      if (!st) {
+        return undefined;
+      }
+      const names = ["Atk", "Def", "SpA", "SpD", "Spe", "Acc", "Eva"];
+      const out: Record<string, number> = {};
+      for (let i = 0; i < names.length && i < st.length; i++) {
+        if (st[i]) {
+          out[names[i]] = st[i];
+        }
+      }
+      return Object.keys(out).length > 0 ? out : undefined;
+    };
+    const pField = (scene.getPlayerField?.() ?? []).map((p: any, idx: number) => {
+      if (!p) {
+        return null;
+      }
+      const maxHp = Math.max(1, p.getMaxHp?.() ?? 1);
+      const moves = (p.getMoveset?.() ?? []).map((pm: any) => {
+        const mv = pm?.getMove?.();
+        const maxPp = Math.max(1, pm?.getMovePp?.() ?? mv?.pp ?? 1);
+        const pp = Math.max(0, maxPp - (pm?.ppUsed ?? 0));
+        return `${mv?.name ?? "?"} (${pp}/${maxPp})`;
+      });
+      return {
+        slot: idx,
+        name: p.name ?? "?",
+        hp: p.hp ?? 0,
+        maxHp,
+        pct: Math.round((Math.max(0, p.hp ?? 0) / maxHp) * 100),
+        status: p.status?.effect ? (StatusEffect[p.status.effect] ?? String(p.status.effect)) : undefined,
+        stages: formatStages(p),
+        moves,
+      };
+    });
+    const eField = (scene.getEnemyField?.() ?? []).map((e: any, idx: number) => {
+      if (!e) {
+        return null;
+      }
+      const maxHp = Math.max(1, e.getMaxHp?.() ?? 1);
+      return {
+        slot: idx,
+        name: e.name ?? "?",
+        hp: e.hp ?? 0,
+        maxHp,
+        pct: Math.round((Math.max(0, e.hp ?? 0) / maxHp) * 100),
+        bossBars: e.bossSegments ?? 0,
+        bossSegIdx: e.bossSegmentIndex ?? 0,
+        status: e.status?.effect ? (StatusEffect[e.status.effect] ?? String(e.status.effect)) : undefined,
+        stages: formatStages(e),
+      };
+    });
+    return {
+      wave: battle?.waveIndex ?? 1,
+      turn: battle?.turn ?? 0,
+      phase: phaseName,
+      fieldIndex,
+      isDouble: Boolean(battle?.double),
+      money: scene.money ?? 0,
+      playerField: pField.filter(Boolean),
+      enemyField: eField.filter(Boolean),
+    };
+  }
+
+  private capturePartySummary(): Record<string, unknown>[] {
+    const scene = this.game.scene;
+    const party = scene.getPlayerParty?.() ?? [];
+    return party
+      .filter((p): p is NonNullable<typeof p> => Boolean(p))
+      .map(p => {
+        const maxHp = Math.max(1, p.getMaxHp?.() ?? 1);
+        const moves = (p.getMoveset?.() ?? []).map((pm: any) => {
+          const mv = pm?.getMove?.();
+          const maxPp = Math.max(1, pm?.getMovePp?.() ?? mv?.pp ?? 1);
+          const pp = Math.max(0, maxPp - (pm?.ppUsed ?? 0));
+          return `${mv?.name ?? "?"} (${pp}/${maxPp})`;
+        });
+        const items = (scene.findModifiers?.((m: any) => m?.pokemonId === p.id) ?? []).map(
+          (m: any) => `${m?.type?.name ?? "?"}${m?.stackCount > 1 ? `x${m.stackCount}` : ""}`,
+        );
+        const abilityName = p.getAbility?.()?.name ?? "?";
+        const passiveName = p.hasPassive?.() ? p.getPassiveAbility?.()?.name : undefined;
+        const natureId = p.getNature?.();
+        const natureName = natureId === undefined ? "?" : (Nature[natureId] ?? String(natureId));
+        return {
+          name: p.name ?? "?",
+          lvl: p.level ?? 0,
+          form: p.formIndex ?? 0,
+          hp: p.hp ?? 0,
+          maxHp,
+          ability: passiveName ? `${abilityName} + ${passiveName}` : abilityName,
+          nature: natureName,
+          atk: p.stats?.[Stat.ATK] ?? 0,
+          spa: p.stats?.[Stat.SPATK] ?? 0,
+          spe: p.stats?.[Stat.SPD] ?? 0,
+          moves,
+          items,
+        };
+      });
   }
 
   private takeSnapshot(): RewardSnapshot {
@@ -490,9 +600,10 @@ class HeadlessPokeRogueSession {
           this.waveTurnCounter = 0;
           this.battleSteps = 0;
           try {
+            const parsedSnap = (scene.gameData as any).parseSessionData(this.waveStartSnap);
             scene.reset();
             pm.clearPhaseQueue();
-            await (scene.gameData as any).initSessionFromData(this.waveStartSnap);
+            await (scene.gameData as any).initSessionFromData(parsedSnap);
             pm.pushNew("EncounterPhase", true);
             const avail = scene.getPokemonAllowedInBattle().length;
             pm.pushNew("SummonPhase", 0, true, true);
@@ -585,7 +696,6 @@ class HeadlessPokeRogueSession {
           || scene.ui?.mode === UiMode.CONFIRM
           || scene.ui?.mode === UiMode.OPTION_SELECT
         ) {
-          modPhaseAttempts++;
           this.handleAuxiliaryUi();
           await new Promise(r => setImmediate(r));
           continue;
@@ -627,6 +737,13 @@ class HeadlessPokeRogueSession {
           || (pick.action >= ACTION_RANGES.SHOP_START && pick.action < ACTION_RANGES.REROLL);
         if (isShopPurchase) {
           this.shopPurchasesThisWave++;
+        }
+        if (this.debugTrace) {
+          this.pendingShopEvents.push({
+            wave: scene.currentBattle?.waveIndex ?? 1,
+            money: scene.money ?? 0,
+            label: pick.label ?? `action=${pick.action}`,
+          });
         }
         try {
           executeSmartShopDecision(scene, pick);
@@ -681,7 +798,10 @@ class HeadlessPokeRogueSession {
             this.bestAttemptCrit = null;
             this.forcedTurn1Action = null;
             try {
-              this.waveStartSnap = scene.gameData?.getSessionSaveData?.() ?? null;
+              const rawSnap = scene.gameData?.getSessionSaveData?.();
+              this.waveStartSnap = rawSnap
+                ? JSON.stringify(rawSnap, (_, v: any) => (typeof v === "bigint" ? v.toString() : v))
+                : null;
             } catch {
               this.waveStartSnap = null;
             }
@@ -869,6 +989,8 @@ class HeadlessPokeRogueSession {
     this.autoGacha = Boolean(req.auto_gacha);
     this.gachaMachine = req.gacha_machine ?? "move_up";
     this.metaSavePath = req.meta_save_path ?? null;
+    this.debugTrace = Boolean(req.debug_trace);
+    this.pendingShopEvents = [];
     this.battleSteps = 0;
     this.episodeSteps = 0;
     this.lastWave = 1;
@@ -997,6 +1119,8 @@ class HeadlessPokeRogueSession {
     const turnIdx = this.waveTurnCounter;
     const bannedForTurn = isMainTurn ? this.bannedByTurn.get(turnIdx) : undefined;
     let chosenAction: number;
+    let topActions: Array<{ action: number; prob: number; score?: number; label: string }> | undefined;
+    const preSnap = this.debugTrace ? this.captureFieldSnapshot(fieldIndex, phaseName) : undefined;
     if (isMainTurn && turnIdx === 0 && this.forcedTurn1Action !== null) {
       chosenAction = this.forcedTurn1Action;
     } else {
@@ -1007,6 +1131,9 @@ class HeadlessPokeRogueSession {
         bannedForTurn && bannedForTurn.size > 0 ? bannedForTurn : undefined,
       );
       chosenAction = plan.action;
+      if (this.debugTrace) {
+        topActions = plan.top_actions;
+      }
     }
     if (isMainTurn) {
       const aliveBefore = (this.game.scene.getPlayerParty?.() ?? []).filter(p => p && !p.isFainted()).length;
@@ -1015,6 +1142,15 @@ class HeadlessPokeRogueSession {
     }
     const res = await this.step(chosenAction);
     res.info.chosen_action = chosenAction;
+    if (this.debugTrace) {
+      const shopEvents = this.pendingShopEvents.splice(0);
+      res.info.debug = {
+        ...preSnap,
+        topActions,
+        shopEvents: shopEvents.length > 0 ? shopEvents : undefined,
+        partySummary: res.terminated || res.truncated ? this.capturePartySummary() : undefined,
+      };
+    }
     return res;
   }
 

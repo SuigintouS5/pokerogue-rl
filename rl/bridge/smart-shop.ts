@@ -576,17 +576,24 @@ export function pickBestPartyTargetForItem(
   party: PlayerPokemon[],
   filter: ((mon: PlayerPokemon) => string | null) | undefined,
 ): number {
-  const eligible: Array<{ idx: number; mon: PlayerPokemon; hpRatio: number; missingPp: number; zeroPpMoves: number }> =
-    [];
+  const eligible: Array<{
+    idx: number;
+    mon: PlayerPokemon;
+    hpRatio: number;
+    missingPp: number;
+    zeroPpMoves: number;
+    lowPpMoves: number;
+  }> = [];
   let rejectedFullHpMon = false;
   let rejectedFullPpMon = false;
   let rejectedMissingHpMon = false;
   let hasAliveEligible = false;
   let hasFaintedEligible = false;
 
-  const getMonPpStats = (mon: PlayerPokemon): { missingPp: number; zeroPpMoves: number } => {
+  const getMonPpStats = (mon: PlayerPokemon): { missingPp: number; zeroPpMoves: number; lowPpMoves: number } => {
     let missingPp = 0;
     let zeroPpMoves = 0;
+    let lowPpMoves = 0;
     for (const pm of mon.getMoveset?.() ?? []) {
       const mv = pm?.getMove?.();
       if (!mv || mv.category === MoveCategory.STATUS || (mv.power ?? 0) <= 0) {
@@ -594,12 +601,15 @@ export function pickBestPartyTargetForItem(
       }
       const maxPp = Math.max(1, pm.getMovePp?.() ?? mv.pp ?? 1);
       const used = Math.max(0, pm.ppUsed ?? 0);
+      const curPp = Math.max(0, maxPp - used);
       missingPp += used;
       if (used >= maxPp) {
         zeroPpMoves++;
+      } else if (used > 0 && (curPp <= 3 || curPp / maxPp <= 0.45)) {
+        lowPpMoves++;
       }
     }
-    return { missingPp, zeroPpMoves };
+    return { missingPp, zeroPpMoves, lowPpMoves };
   };
 
   for (let i = 0; i < party.length; i++) {
@@ -609,7 +619,7 @@ export function pickBestPartyTargetForItem(
     }
     const maxHp = Math.max(1, mon.getMaxHp?.() ?? 1);
     const hpRatio = Math.max(0, mon.hp) / maxHp;
-    const { missingPp, zeroPpMoves } = getMonPpStats(mon);
+    const { missingPp, zeroPpMoves, lowPpMoves } = getMonPpStats(mon);
     const isRejected = typeof filter === "function" && filter(mon) !== null;
     if (isRejected) {
       if (!mon.isFainted() && hpRatio >= 0.99) {
@@ -628,7 +638,7 @@ export function pickBestPartyTargetForItem(
     } else {
       hasAliveEligible = true;
     }
-    eligible.push({ idx: i, mon, hpRatio, missingPp, zeroPpMoves });
+    eligible.push({ idx: i, mon, hpRatio, missingPp, zeroPpMoves, lowPpMoves });
   }
 
   if (eligible.length === 0) {
@@ -664,7 +674,7 @@ export function pickBestPartyTargetForItem(
   let bestScore = Number.NEGATIVE_INFINITY;
   const carryIdx = findPrimaryCarryIndex(party);
 
-  for (const { idx, mon, hpRatio, missingPp, zeroPpMoves } of eligible) {
+  for (const { idx, mon, hpRatio, missingPp, zeroPpMoves, lowPpMoves } of eligible) {
     const bst = getEffectiveCarryBst(mon);
     const lvl = mon.level ?? 5;
     const isCarry = idx === carryIdx;
@@ -673,8 +683,10 @@ export function pickBestPartyTargetForItem(
       // Revive highest-value teammate first (true Hyper-Carry strongly prioritized even if rotated out of Slot 0!)
       score = (isCarry ? 120 : 0) + lvl * 1.5 + bst * 0.25 - idx * 4;
     } else if (isPpItem) {
-      // Give Ether/Elixir to the true Hyper-Carry / mon with the most 0-PP damaging moves & missing PP!
-      score = zeroPpMoves * 160 + missingPp * 8 + (isCarry ? 90 : 0) + bst * 0.2;
+      // Prioritize mons that ACTUALLY have 0-PP or critically low-PP damaging moves (<=3 PP or <=45%)
+      // so a healthy Carry missing 1-2 PP (23/24) never hijacks 6 Ethers bought for a 1/5 teammate!
+      const urgentPp = zeroPpMoves > 0 || lowPpMoves > 0;
+      score = zeroPpMoves * 260 + lowPpMoves * 150 + missingPp * 6 + (isCarry && urgentPp ? 90 : 0) + bst * 0.1;
     } else if (isHealItem) {
       // Heal most injured mon, with strong priority for keeping true Hyper-Carry healthy
       score = (1 - hpRatio) * 100 + (isCarry ? 35 : 0) + bst * 0.05 - idx * 2;
@@ -977,8 +989,11 @@ function getCarryPpNeed(
 
   for (let rank = 0; rank < sorted.length; rank++) {
     const mon = sorted[rank];
-    // On final W199 before Eternatus (2v1 Pressure!), check ALL alive teammates so nobody enters W200 near Struggle!
-    const isTopCarry = rank < 2 || wave === 199;
+    const isPrimaryCarry = rank < 2;
+    // On E4 gauntlet (W182-189) & endgame prep (W194-199), also check support teammates when truly depleted
+    // (0 PP or <=2 PP / <=35%), WITHOUT over-buying Ethers for 8/10 or 9/10 moves!
+    const isEndgameSupport = !isPrimaryCarry && ((wave >= 182 && wave <= 189) || wave >= 194);
+    const isCheckedMon = isPrimaryCarry || isEndgameSupport;
     let lowMoves = 0;
     let emptyMoves = 0;
     let totalDamaging = 0;
@@ -1003,11 +1018,15 @@ function getCarryPpNeed(
       if (curPp === 0) {
         emptyMoves++;
         lowMoves++;
-      } else if (
-        curPp / maxPp < 0.35
-        || (wave === 199 && curPp / maxPp < 0.75)
-        || (isEndgamePreBoss && isTopCarry && maxPp <= 10 && curPp < maxPp)
-      ) {
+      } else if (isPrimaryCarry) {
+        if (
+          curPp / maxPp < 0.35
+          || (wave === 199 && curPp / maxPp < 0.65)
+          || (isEndgamePreBoss && maxPp <= 10 && curPp <= Math.floor(maxPp * 0.5))
+        ) {
+          lowMoves++;
+        }
+      } else if (isEndgameSupport && curPp <= 2 && curPp / maxPp <= 0.35) {
         lowMoves++;
       }
       if (isPreBossTopUpWave && rank === 0 && curPp / maxPp < 0.65) {
@@ -1026,14 +1045,14 @@ function getCarryPpNeed(
     }
 
     // Trigger PP refill if:
-    // - Any top-2 Carry has ANY low/empty damaging move, OR
+    // - Any primary Carry or depleted E4/Endgame teammate has a low/empty damaging move, OR
     // - ANY alive teammate is completely out of PP (Struggle) or has >=2 empty damaging moves!
-    if ((isTopCarry && lowMoves > 0) || (totalDamaging > 0 && emptyMoves >= totalDamaging) || emptyMoves >= 2) {
+    if ((isCheckedMon && lowMoves > 0) || (totalDamaging > 0 && emptyMoves >= totalDamaging) || emptyMoves >= 2) {
       needed = true;
       if (lowMoves > maxLowMovesOnOneMon) {
         maxLowMovesOnOneMon = lowMoves;
       }
-      if (isTopCarry && (emptyMoves >= 2 || (totalDamaging > 0 && emptyMoves >= totalDamaging))) {
+      if (isCheckedMon && (emptyMoves >= 2 || (totalDamaging > 0 && emptyMoves >= totalDamaging))) {
         hasEmptyEmergency = true;
       }
     }
@@ -1658,21 +1677,32 @@ function scoreRewardItem(
 
   // Situational healing / revive (strongly prioritize survival when Carry or team is low HP, especially before Rival/Boss!)
   if (text.includes("sacred_ash") || text.includes("revive")) {
-    score += faintedCount >= 2 ? 130 : faintedCount === 1 ? 95 : -15;
+    score += faintedCount >= 2 ? 130 : faintedCount === 1 ? 95 : -500;
   } else if (
     text.includes("full_restore")
     || text.includes("full restore")
     || text.includes("potion")
     || text.includes("heal")
   ) {
-    const criticalHeal = leadHpRatio < 0.5 || minHpRatio < 0.35 || (upcomingMajorFight && leadHpRatio < 0.8);
-    const moderateHeal = avgHpRatio < 0.65 || leadHpRatio < 0.7 || (upcomingMajorFight && avgHpRatio < 0.85);
-    if (criticalHeal) {
-      score += 75;
-    } else if (moderateHeal) {
-      score += 48;
+    const isStatusCure =
+      text.includes("full_restore")
+      || text.includes("full restore")
+      || text.includes("full_heal")
+      || text.includes("full heal");
+    const anyStatus = party.some(p => p && !p.isFainted() && p.status && p.status.effect !== StatusEffect.NONE);
+    if (minHpRatio >= 0.999 && (!isStatusCure || !anyStatus)) {
+      // Never pick an unusable HP-only Potion reward when everyone is already 100% HP (prevents 32x CANCEL loop!)
+      score -= 500;
     } else {
-      score -= 10;
+      const criticalHeal = leadHpRatio < 0.5 || minHpRatio < 0.35 || (upcomingMajorFight && leadHpRatio < 0.8);
+      const moderateHeal = avgHpRatio < 0.65 || leadHpRatio < 0.7 || (upcomingMajorFight && avgHpRatio < 0.85);
+      if (criticalHeal) {
+        score += 75;
+      } else if (moderateHeal) {
+        score += 48;
+      } else {
+        score -= 10;
+      }
     }
   } else if (text.includes("elixir") || text.includes("ether")) {
     const isElixir = text.includes("elixir");
@@ -2026,10 +2056,10 @@ export function pickSmartShopAction(
   const isMidE4Wave = wave >= 181 && wave <= 188;
   const fullTeamMajorFight = wave % 10 === 9 || new Set([7, 24, 54, 65, 94, 113, 114, 144, 163, 164, 194]).has(wave);
   const upcomingMajorFight = fullTeamMajorFight || isMidE4Wave;
-  // Before major Boss/Evil/Rival/E4 waves, allow buying up to 8 revives/heals (12 on final W199 before Eternatus!)
+  // Before major Boss/Evil/Rival/E4 waves, allow buying up to 8 revives/heals (20 on final W199 before Eternatus so all 6 mons enter full HP!)
   const effectiveMaxPurchases =
     wave === 199
-      ? 12
+      ? 20
       : fullTeamMajorFight
         ? 8
         : isMidE4Wave
@@ -2108,7 +2138,7 @@ export function pickSmartShopAction(
   // Scan ALL shopOpts (0..shopOpts.length-1) so Revive, Max Revive, and Sacred Ash at slots 6+ are NEVER missed!
   if (shopPurchasesThisWave < effectiveMaxPurchases) {
     // Emergency 0-PP Carry Refill BEFORE regular potions: a 100% HP Carry stuck on Struggle is dead weight!
-    if (lowPpNeeded && ppNeed.multiMoveLow) {
+    if (lowPpNeeded && ppNeed.hasEmptyEmergency) {
       const bestPpIdx = pickCostMatchedPpShopIdx(false);
       if (bestPpIdx >= 0) {
         const opt = shopOpts[bestPpIdx];

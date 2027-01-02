@@ -17,6 +17,7 @@ import {
   PokemonHeldItemModifier,
   TurnHealModifier,
 } from "#modifiers/modifier";
+import { wasPlayerSwitchLastTurn } from "./action-executor";
 import { ACTION_RANGES } from "./protocol";
 
 const NUM_REGULAR_TYPES = 18;
@@ -95,6 +96,7 @@ interface SimMon {
   hasItem: boolean;
   turnCount: number;
   supremeOverlordMult: number;
+  glaiveVulnerable?: boolean;
   typeBoosts: Record<number, number>;
   moves: SimMove[];
 }
@@ -1102,6 +1104,14 @@ function calcDamage(
   if (attacker.multiLensStacks > 0) {
     specialMult *= 1 + 0.25 * attacker.multiLensStacks;
   }
+  // Parental Bond (Mega Kangaskhan): second hit deals +25% damage (1.25x total)!
+  if (hasAbility(attacker, "parental bond")) {
+    specialMult *= 1.25;
+  }
+  // Glaive Rush drawback: user takes 2.0x damage from incoming attacks until its next action!
+  if (defender.glaiveVulnerable) {
+    specialMult *= 2.0;
+  }
 
   const base = (((2 * attacker.level) / 5 + 2) * power * (atk / def)) / 50 + 2;
   const typeBoostStacks = attacker.typeBoosts[effType] ?? 0;
@@ -1685,6 +1695,8 @@ function applyMoveEffect(
   if (hasAbility(attacker, "gorilla tactics") && attacker.encoredMoveIdx < 0) {
     attacker.encoredMoveIdx = move.index;
   }
+  // Clear prior-turn Glaive Rush 2x vulnerability once the user acts again; re-arm if using Glaive Rush now!
+  attacker.glaiveVulnerable = move.lowerName === "glaive rush";
 
   // Group 2: Self-KO moves (Explosion, Self-Destruct, Misty Explosion, Final Gambit, Memento) KO the user!
   if (SELF_KO_MOVES.has(move.lowerName)) {
@@ -1913,6 +1925,11 @@ function applyMoveEffect(
           defender.stages[mainStat] = clampStage(defender.stages[mainStat] + 2 * defSign);
         }
       }
+    }
+    // Freezy Frost (ResetStatsAttr(true)): eliminates ALL stat stage changes on both attacker and defender (like Haze)!
+    if (move.lowerName === "freezy frost") {
+      attacker.stages = [0, 0, 0, 0, 0, 0];
+      defender.stages = [0, 0, 0, 0, 0, 0];
     }
     // On-KO snowball abilities (Moxie, Soul-Heart, Grim/Chilling Neigh, Beast Boost)
     if (defender.hp <= 0 && attacker.hp > 0) {
@@ -2156,6 +2173,7 @@ function simulateTurn(state: SimState, pAction: number, eMoveIdx: number, forceP
       pMon.cursed = false;
       pMon.saltCured = false;
       pMon.encoredMoveIdx = -1;
+      pMon.glaiveVulnerable = false;
       pMon.taunted = false;
       pMon.seeded = false;
       pMon.perishTurns = 0;
@@ -2807,9 +2825,23 @@ function getOrderedPlayerActions(
       }
     } else if (HEAL_MOVES.has(mv.lowerName)) {
       // Never spam Recover/Shore Up/Roost above 65% HP OR when enemy out-damages the +50% heal (>=48% Max HP/turn)!
+      // For Rest (2-turn self-sleep): NEVER click Rest when above 45% HP or when we can OHKO the active enemy!
       if (hasDamagingOption) {
         if (pMon.hp / pMon.maxHp >= 0.65) {
           continue;
+        }
+        if (mv.lowerName === "rest") {
+          const canOhkoNow = pMon.moves.some(
+            m =>
+              m.usable
+              && m.pp > 0
+              && m.category !== MoveCategory.STATUS
+              && m.power > 0
+              && calcDamage(pMon, m, eMon, state.weather, state.terrain, false, false, false, true) >= eMon.hp,
+          );
+          if (pMon.hp / pMon.maxHp >= 0.45 || canOhkoNow) {
+            continue;
+          }
         }
         let maxEnemyDmgRatio = 0;
         for (const emv of eMon.moves) {
@@ -2838,6 +2870,15 @@ function getOrderedPlayerActions(
       if (
         mv.lowerName === "will-o-wisp"
         && (eMon.status !== StatusEffect.NONE || eMon.types.includes(PokemonType.FIRE))
+      ) {
+        continue;
+      }
+      // Never spam Sleep moves (Spore, Sleep Powder, Dark Void, Hypnosis, Yawn) on an already-statused target
+      // (or powder sleep moves on Grass-types, which are immune)!
+      const isPowderSleep = mv.lowerName === "spore" || mv.lowerName === "sleep powder";
+      if (
+        (isPowderSleep || mv.lowerName === "dark void" || mv.lowerName === "hypnosis" || mv.lowerName === "yawn")
+        && (eMon.status !== StatusEffect.NONE || (isPowderSleep && eMon.types.includes(PokemonType.GRASS)))
       ) {
         continue;
       }
@@ -3233,6 +3274,18 @@ export function runAlphaBetaSearch(
   // Iterative Deepening with Expectiminimax Hit/Miss Chance Nodes at Root!
   const rootPMon = rootState.playerParty[rootState.pActive];
   const rootEMon = rootState.enemyParty[rootState.eActive];
+  const justSwitchedLastTurn = wasPlayerSwitchLastTurn(
+    scene.currentBattle?.waveIndex ?? -1,
+    scene.currentBattle?.turn ?? 0,
+  );
+  const rootHasDamagingMove = rootPMon.moves.some(
+    mv =>
+      mv.usable
+      && mv.pp > 0
+      && mv.category !== MoveCategory.STATUS
+      && mv.power > 0
+      && calcDamage(rootPMon, mv, rootEMon, rootState.weather, rootState.terrain, true) > 0,
+  );
   for (let depth = 1; depth <= maxDepth; depth++) {
     const iterCandidates: AlphaBetaCandidate[] = [];
     let alpha = Number.NEGATIVE_INFINITY;
@@ -3247,8 +3300,8 @@ export function runAlphaBetaSearch(
       // For a root Switch into an immunity/4x-resist against the enemy's locked #1 threat (e.g. Tinkaton into Eternabeam!),
       // evaluate Turn 1 against `eMoves[0]` (real Simultaneous-Turn law), while deeper plies stay pure worst-case (no switch loops!).
       let rootEnemyMoves = eMoves.length > 0 ? eMoves : [-1];
-      // Allow 1-turn simultaneous immunity pivot, but block consecutive switch ping-pong when active mon JUST switched in (turnCount <= 1)!
-      if (!isMove && eMoves.length > 0 && rootPMon.turnCount > 1) {
+      // Allow 1-turn simultaneous immunity pivot, but block consecutive switch ping-pong when we JUST switched last turn!
+      if (!isMove && eMoves.length > 0 && !justSwitchedLastTurn) {
         const swIdx = cand.action - ACTION_RANGES.SWITCH_START;
         const swMon = rootState.playerParty[swIdx];
         const eTopMove = rootEMon.moves[eMoves[0]];
@@ -3308,7 +3361,66 @@ export function runAlphaBetaSearch(
         finalScore = effAcc * worstHit + (1 - effAcc) * worstMiss;
       }
 
-      iterCandidates.push({ action: cand.action, score: finalScore, label: cand.label });
+      // Anti-ping-pong penalty: if we JUST switched on the previous turn and can still deal damage, penalize
+      // switching again immediately so 2 mons never bleed out cycling back and forth (e.g. Minior <-> Tinkaton)!
+      if (!isMove && justSwitchedLastTurn && rootHasDamagingMove) {
+        finalScore -= 180;
+      }
+
+      // Tie-breaker + anti-horizon bonus for root 1v1 damaging moves:
+      // 1) In equal-value losing branches (-12200), prefer immediate damaging / OHKO moves over 0-damage setup moves.
+      // 2) Anti-horizon OHKO bonus (+60): when we have a clean 100%-acc OHKO that takes the KO without dying
+      //    (either we outspeed the enemy or survive its best hit), reward taking the immediate KO so Alpha-Beta
+      //    doesn't switch/stall just to push the Trainer's next counter outside the depth=5 search horizon!
+      let tieBreak = 0;
+      if (isMove) {
+        const mv = rootPMon.moves.find(m => m.index === cand.action);
+        if (mv && mv.category !== MoveCategory.STATUS && mv.power > 0) {
+          const dmg = calcDamage(
+            rootPMon,
+            mv,
+            rootEMon,
+            rootState.weather,
+            rootState.terrain,
+            false,
+            false,
+            false,
+            true,
+          );
+          const dmgRatio = Math.min(1.5, dmg / Math.max(1, rootEMon.hp));
+          tieBreak = 0.05 + dmgRatio * 0.25 * effAcc;
+          if (dmg >= rootEMon.hp && effAcc >= 0.999) {
+            const pSpe = effStat(rootPMon, Stat.SPD, false, rootState.weather);
+            const eSpe = effStat(rootEMon, Stat.SPD, false, rootState.weather);
+            const pPrio = getEffectivePriority(rootPMon, mv);
+            const enemyMaxDmg = rootEMon.moves.reduce(
+              (mx, em) =>
+                em.pp > 0 && em.power > 0
+                  ? Math.max(
+                      mx,
+                      calcDamage(
+                        rootEMon,
+                        em,
+                        rootPMon,
+                        rootState.weather,
+                        rootState.terrain,
+                        false,
+                        false,
+                        false,
+                        true,
+                      ),
+                    )
+                  : mx,
+              0,
+            );
+            const weActFirst = pPrio > 0 || (pPrio === 0 && pSpe > eSpe);
+            if (weActFirst || enemyMaxDmg < rootPMon.hp) {
+              tieBreak += 60;
+            }
+          }
+        }
+      }
+      iterCandidates.push({ action: cand.action, score: finalScore + tieBreak, label: cand.label });
       if (finalScore > alpha) {
         alpha = finalScore;
       }
@@ -3608,8 +3720,21 @@ function getDoubleSlotActions(
           continue;
         }
         if (HEAL_MOVES.has(mv.lowerName)) {
-          if (pMon.hp / pMon.maxHp < 0.55) {
-            actions.push({ action: base + mv.index, label: `${mv.name}${tag}`, hint: 75 });
+          // Never spam Shore Up / Slack Off / Recover / Wish when a lone Boss is in kill range (<=25% HP)
+          // OR when an alive enemy out-damages the +50% heal (>=48% Max HP/turn)!
+          const bossInKillRange =
+            aliveEnemies.length === 1 && aliveEnemies[0].mon.hp / aliveEnemies[0].mon.maxHp <= 0.25;
+          let maxEnemyDmgRatio = 0;
+          for (const { mon: em } of aliveEnemies) {
+            for (const emv of em.moves) {
+              if (emv.pp > 0 && emv.power > 0) {
+                const d = calcDamage(em, emv, pMon, state.weather, state.terrain, false, false, false, true);
+                maxEnemyDmgRatio = Math.max(maxEnemyDmgRatio, d / Math.max(1, pMon.maxHp));
+              }
+            }
+          }
+          if (!bossInKillRange && pMon.hp / pMon.maxHp < 0.55 && maxEnemyDmgRatio < 0.48) {
+            actions.push({ action: base + mv.index, label: `${mv.name}${tag}`, hint: 22 });
           }
           continue;
         }
@@ -3751,7 +3876,9 @@ function getDoubleSlotActions(
           ((calcDamage(pMon, mv, other, state.weather, state.terrain, true) * 0.75) / Math.max(1, other.hp)) * 120;
       }
       if (isAllyAoe && ally) {
-        const allyDmg = calcDamage(pMon, mv, ally, state.weather, state.terrain, false) * 0.75;
+        const allyImmune =
+          hasAbility(ally, "telepathy") || (hasAbility(ally, "soundproof") && (mv.flags & MoveFlags.SOUND_BASED) !== 0);
+        const allyDmg = allyImmune ? 0 : calcDamage(pMon, mv, ally, state.weather, state.terrain, false) * 0.75;
         hint -= (allyDmg / Math.max(1, ally.hp)) * 190;
       }
       if (RECHARGE_MOVES.has(mv.lowerName) && dmg < target.hp) {
@@ -3880,7 +4007,9 @@ function applyDoubleMove(
       }
     }
     if (isAllyAoe && ally && ally.hp > 0) {
-      const allyDmg = calcDamage(attacker, move, ally, weather, terrain, false) * spreadMult;
+      const allyImmune =
+        hasAbility(ally, "telepathy") || (hasAbility(ally, "soundproof") && (move.flags & MoveFlags.SOUND_BASED) !== 0);
+      const allyDmg = allyImmune ? 0 : calcDamage(attacker, move, ally, weather, terrain, false) * spreadMult;
       if (allyDmg > 0) {
         ally.hp = Math.max(0, ally.hp - allyDmg);
         if (ally.hp <= 0 && ally.reviverSeed) {
@@ -4702,7 +4831,11 @@ export function runDoubleAlphaBetaSearch(
         if (!mv || !DOUBLE_ALLY_AOE_MOVES.has(mv.lowerName)) {
           return 0;
         }
-        const allyDmg = calcDamage(attacker, mv, ally, rootState.weather, rootState.terrain, false) * 0.75;
+        const allyImmune =
+          hasAbility(ally, "telepathy") || (hasAbility(ally, "soundproof") && (mv.flags & MoveFlags.SOUND_BASED) !== 0);
+        const allyDmg = allyImmune
+          ? 0
+          : calcDamage(attacker, mv, ally, rootState.weather, rootState.terrain, false) * 0.75;
         const ratio = allyDmg / Math.max(1, ally.hp);
         if (ratio < 0.2) {
           return 0;
