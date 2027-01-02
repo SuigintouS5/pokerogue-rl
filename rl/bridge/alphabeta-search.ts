@@ -41,6 +41,9 @@ interface SimMon {
   hp: number;
   maxHp: number;
   types: PokemonType[];
+  baseTypes: PokemonType[];
+  isTerastallized: boolean;
+  teraType: PokemonType;
   ability: string;
   passiveAbility: string;
   hasAirBalloon: boolean;
@@ -921,8 +924,19 @@ function calcDamage(
     power *= move.lowerName === "population bomb" ? 6 : 3;
   }
 
-  const hasStab = attacker.types.includes(effType);
-  const stab = hasStab ? (hasAbility(attacker, "adaptability") ? 2.0 : 1.5) : 1.0;
+  let stab = 1.0;
+  if (attacker.isTerastallized) {
+    const isBaseStab = attacker.baseTypes.includes(effType);
+    if (attacker.teraType === PokemonType.STELLAR) {
+      stab = isBaseStab ? 2.0 : 1.2;
+    } else if (effType === attacker.teraType && isBaseStab) {
+      stab = hasAbility(attacker, "adaptability") ? 2.25 : 2.0;
+    } else if (effType === attacker.teraType || isBaseStab) {
+      stab = hasAbility(attacker, "adaptability") ? 2.0 : 1.5;
+    }
+  } else if (attacker.types.includes(effType)) {
+    stab = hasAbility(attacker, "adaptability") ? 2.0 : 1.5;
+  }
   const wtMult = weatherTerrainMultiplier(effType, effWeather, terrain, isGrounded(attacker), isGrounded(defender));
   if (wtMult <= 0) {
     return 0;
@@ -1316,6 +1330,9 @@ function snapshotMon(
     hp: Math.max(0, mon.hp ?? 0),
     maxHp,
     types: [...(mon.getTypes?.() ?? [])],
+    baseTypes: [...((mon as any).getTypes?.({ includeTeraType: false }) ?? mon.getTypes?.() ?? [])],
+    isTerastallized: Boolean((mon as any).isTerastallized),
+    teraType: ((mon as any).getTeraType?.() ?? PokemonType.UNKNOWN) as PokemonType,
     ability,
     passiveAbility,
     hasAirBalloon,
@@ -3504,6 +3521,7 @@ function getDoubleSlotActions(
       if (
         (mv.lowerName === "dream eater" && target.status !== StatusEffect.SLEEP)
         || (DOUBLE_OHKO_MOVES.has(mv.lowerName) && target.bossSegments > 1)
+        || SELF_KO_MOVES.has(mv.lowerName)
       ) {
         continue;
       }

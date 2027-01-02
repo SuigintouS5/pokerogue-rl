@@ -92,6 +92,28 @@ function hasWeatherOrTerrainSetter(mon: PlayerPokemon | undefined): boolean {
   });
 }
 
+/**
+ * Compute a Pokemon's true Carry BST across ALL of its battle/Mega/Stellar/Complete forms
+ * (prevents out-of-battle form-reverted mons like Terapagos 450->700, Palafin 457->650, Wishiwashi 175->620, Zygarde 486->708
+ * from being demoted below bench mons in Smart Shop item/PP routing!).
+ */
+function getEffectiveCarryBst(mon: PlayerPokemon | undefined): number {
+  const sp = mon?.species as any;
+  if (!sp) {
+    return 300;
+  }
+  let maxBst: number = sp.baseTotal ?? 300;
+  for (const form of sp.forms ?? []) {
+    if (typeof form?.baseTotal === "number" && form.baseTotal > maxBst) {
+      maxBst = form.baseTotal;
+    }
+  }
+  if (sp.legendary || sp.subLegendary || sp.mythical) {
+    maxBst += 60;
+  }
+  return maxBst;
+}
+
 function findPrimaryCarryIndex(party: PlayerPokemon[]): number {
   let bestIdx = 0;
   let bestScore = Number.NEGATIVE_INFINITY;
@@ -100,9 +122,9 @@ function findPrimaryCarryIndex(party: PlayerPokemon[]): number {
     if (!mon) {
       continue;
     }
-    const bst: number = (mon.species as any)?.baseTotal ?? 300;
+    const bst = getEffectiveCarryBst(mon);
     const lvl = mon.level ?? 5;
-    // True Hyper-Carry by BST & level (never fooled when a bench mon like Camerupt temporarily rotates into Slot 0!)
+    // True Hyper-Carry by max-form BST & level (never fooled when Terapagos reverts to 450 BST outside battle!)
     const score = bst + lvl * 1.5 + (i === 0 ? 20 : 0);
     if (score > bestScore) {
       bestScore = score;
@@ -308,6 +330,25 @@ const SPECIAL_DUAL_MEGA_STONES = new Set<FormChangeItem>([
   FormChangeItem.CHARIZARDITE_Y,
   FormChangeItem.RAICHUNITE_Y,
 ]);
+
+function canMonGigantamax(mon: PlayerPokemon | undefined): boolean {
+  if (!mon?.species) {
+    return false;
+  }
+  try {
+    const formKey = mon.getFormKey?.() ?? "";
+    const changes = speciesDataRegistry.getFormChanges(mon.species.speciesId) ?? [];
+    return changes.some(fc => {
+      if (fc.preFormKey !== formKey || !fc.trigger?.hasTriggerType?.(SpeciesFormChangeItemTrigger)) {
+        return false;
+      }
+      const trig = fc.findTrigger(SpeciesFormChangeItemTrigger) as SpeciesFormChangeItemTrigger | null;
+      return Boolean(trig && trig.item === FormChangeItem.MAX_MUSHROOM);
+    });
+  } catch {
+    return false;
+  }
+}
 
 function canMonMegaEvolve(mon: PlayerPokemon | undefined): boolean {
   if (!mon?.species) {
@@ -559,7 +600,7 @@ export function pickBestPartyTargetForItem(
   const carryIdx = findPrimaryCarryIndex(party);
 
   for (const { idx, mon, hpRatio, missingPp, zeroPpMoves } of eligible) {
-    const bst: number = (mon.species as any)?.baseTotal ?? 300;
+    const bst = getEffectiveCarryBst(mon);
     const lvl = mon.level ?? 5;
     const isCarry = idx === carryIdx;
     let score: number;
@@ -743,10 +784,8 @@ function getCarryPpNeed(
   const isEndgamePreBoss = wave === 113 || wave === 163 || wave === 188 || wave === 189 || wave === 194 || wave === 199;
   const isPreBossTopUpWave =
     isEndgamePreBoss || wave === 113 || wave === 114 || wave === 163 || wave === 164 || (wave >= 181 && wave <= 189);
-  // Sort by BST desc so our true Hyper-Carry (e.g. Mewtwo / Magearna / Mega Latias) is ALWAYS checked even if rotated to Slot 2..5!
-  const sorted = [...aliveMons].sort(
-    (a, b) => ((b.species as any)?.baseTotal ?? 300) - ((a.species as any)?.baseTotal ?? 300),
-  );
+  // Sort by max-form BST desc so our true Hyper-Carry (incl. Terapagos/Palafin/Zygarde!) is ALWAYS checked even if rotated!
+  const sorted = [...aliveMons].sort((a, b) => getEffectiveCarryBst(b) - getEffectiveCarryBst(a));
   let needed = false;
   let maxLowMovesOnOneMon = 0;
   let hasEmptyEmergency = false;
@@ -951,11 +990,19 @@ function scoreRewardItem(
     score += fit > 0 ? 55 : fit < 0 ? -80 : -15;
   }
 
-  // Tera Shards (TerastallizeModifierType): only reward STAB Tera or defensive Fairy/Steel Tera; penalize off-type Tera!
+  // Tera Shards (TerastallizeModifierType): Stellar Tera is S-tier (especially Terapagos 700 BST Stellar Form!),
+  // otherwise reward STAB Tera or defensive Fairy/Steel Tera; penalize off-type Tera!
   if (typeof type.teraType === "number" && text.includes("terastallize")) {
     const tt = type.teraType as PokemonType;
-    const isGoodTera = monHasDamagingMoveOfType(carry, tt) || tt === PokemonType.FAIRY || tt === PokemonType.STEEL;
-    score += isGoodTera ? 30 : -30;
+    if (tt === PokemonType.STELLAR) {
+      const isTerapagos = String(carry?.species?.name ?? carry?.name ?? "")
+        .toLowerCase()
+        .includes("terapagos");
+      score += isTerapagos ? 85 : 48;
+    } else {
+      const isGoodTera = monHasDamagingMoveOfType(carry, tt) || tt === PokemonType.FAIRY || tt === PokemonType.STEEL;
+      score += isGoodTera ? 32 : -30;
+    }
   }
 
   // Evolution Items (EvolutionItemModifierType): compare target evolved species' Atk vs SpAtk against mon's build
@@ -1003,13 +1050,17 @@ function scoreRewardItem(
     const isCarryCompat = Boolean(carry && !carry.isFainted() && carry.isFormChangeItemCompatible?.(fcItem));
     if (isCarryCompat && carry) {
       const carryIsPhys = isPhysicalCarryBuild(carry);
-      const isMewtwonite = fcItem === FormChangeItem.MEWTWONITE_X || fcItem === FormChangeItem.MEWTWONITE_Y;
+      const isAdaptiveDualForm =
+        fcItem === FormChangeItem.MEWTWONITE_X
+        || fcItem === FormChangeItem.MEWTWONITE_Y
+        || fcItem === FormChangeItem.N_SOLARIZER
+        || fcItem === FormChangeItem.N_LUNARIZER;
       let mismatchDualForm =
         (PHYSICAL_DUAL_MEGA_STONES.has(fcItem) && !carryIsPhys)
         || (SPECIAL_DUAL_MEGA_STONES.has(fcItem) && carryIsPhys);
 
-      // Universal multi-branch Form-Change check (Calyrex Ice/Shadow, Kyurem Black/White, Necrozma Dusk/Dawn, etc.)
-      if (!mismatchDualForm && !isMewtwonite && carry.species) {
+      // Universal multi-branch Form-Change check (Calyrex Ice/Shadow, Kyurem Black/White, Charizard X/Y, etc.)
+      if (!mismatchDualForm && !isAdaptiveDualForm && carry.species) {
         try {
           const curKey = carry.getFormKey?.() ?? "";
           const changes = (speciesDataRegistry.getFormChanges(carry.species.speciesId) ?? []).filter(
@@ -1050,11 +1101,11 @@ function scoreRewardItem(
       }
 
       if (mismatchDualForm) {
-        // Mewtwo keeps 154 SpA + 190 Atk adaptive Photon Geyser & +100 BST on Mega X -> still take (+80), prefer Mega Y (+120)!
-        // Other dual-branch forms (Charizard X/Y, Calyrex Ice/Shadow, Kyurem Black/White, Necrozma Dusk/Dawn) -> wait for matching branch!
-        score += isMewtwonite ? 80 : -120;
+        // Mewtwo & Necrozma have adaptive Photon Geyser (+80/+90 BST) -> still take (+85), prefer matching (+120)!
+        // Other dual-branch forms (Charizard X/Y, Calyrex Ice/Shadow, Kyurem Black/White) -> wait for matching branch!
+        score += isAdaptiveDualForm ? 85 : -120;
       } else {
-        // S++ Carry Mega Stone / Primal Orb / Rusted Sword / Ultra Necrozium Z / Matching Fusion Item!
+        // S++ Carry Mega Stone / Primal Orb / Max Mushroom / Rusted Sword / Ultra Necrozium Z / Matching Fusion Item!
         score += 120;
       }
     } else if (party.some(p => p && !p.isFainted() && p.isFormChangeItemCompatible?.(fcItem))) {
@@ -1070,9 +1121,16 @@ function scoreRewardItem(
     } else {
       score += 15;
     }
+  } else if (text.includes("dynamax_band")) {
+    if (canMonGigantamax(carry)) {
+      score += 105;
+    } else if (party.some(p => p && !p.isFainted() && canMonGigantamax(p))) {
+      score += 65;
+    } else {
+      score += 15;
+    }
   } else if (
-    text.includes("dynamax_band")
-    || text.includes("tera_orb")
+    text.includes("tera_orb")
     || text.includes("mega_stone")
     || text.includes("max_mushroom")
     || text.includes("form_change")

@@ -717,6 +717,13 @@ export function scoreMoveForLearnset(mon: PlayerPokemon, move: any, existingMove
       return alreadyHasSetup ? 40 : 134;
     }
     if (BOSS_DOT_MOVES.has(name)) {
+      // Never keep plain Leech Seed if the mon already has Sappy Seed (90 BP STAB + Leech Seed in one move!)
+      if (
+        name === "leech seed"
+        && existingMoves.some(em => em && em !== move && String(em.name ?? "").toLowerCase() === "sappy seed")
+      ) {
+        return 15;
+      }
       return 122;
     }
     if (HEAL_MOVES.has(name)) {

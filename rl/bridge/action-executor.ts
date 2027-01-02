@@ -1,8 +1,13 @@
 import type { BattleScene } from "#app/battle-scene";
+import { MAX_TERAS_PER_ARENA } from "#app/constants";
 import { allMoves } from "#data/data-lists";
+import { getTypeDamageMultiplier } from "#data/type";
+import { BattleType } from "#enums/battle-type";
 import { BattlerIndex } from "#enums/battler-index";
 import { Command } from "#enums/command";
+import { MoveCategory } from "#enums/move-category";
 import { MoveUseMode } from "#enums/move-use-mode";
+import { PokemonType } from "#enums/pokemon-type";
 import { SwitchType } from "#enums/switch-type";
 import { UiMode } from "#enums/ui-mode";
 import { getMoveTargets } from "#moves/move-utils";
@@ -11,7 +16,75 @@ import type { LearnMovePhase } from "#phases/learn-move-phase";
 import type { SelectModifierPhase } from "#phases/select-modifier-phase";
 import type { SwitchPhase } from "#phases/switch-phase";
 import { SHOP_OPTIONS_ROW_LIMIT } from "#ui/modifier-select-ui-handler";
+import { canTerastallize } from "#utils/pokemon-utils";
 import { ACTION_RANGES } from "./protocol";
+
+/**
+ * Decide whether to activate Terastallize (`Command.TERA`) alongside the chosen move in `CommandPhase`:
+ * - Checks exact PokéRogue legality (`canTerastallize` + `playerTerasUsed + plannedTera < MAX_TERAS_PER_ARENA`)
+ * - Saves limited arena Tera charges for Bosses, Trainers, Rival/Evil/E4/Champion/Eternatus, or low-HP emergencies
+ * - Triggers on Stellar Tera (incl. Terapagos 700-BST Stellar Form!), matching offensive STAB (2.0x!), or defensive weakness removal!
+ */
+function shouldUseTeraCommand(scene: BattleScene, cmdPhase: CommandPhase, mon: any, moveIdx: number): boolean {
+  try {
+    if (!mon?.isPlayer?.() || !canTerastallize(mon)) {
+      return false;
+    }
+    const fieldIndex = (cmdPhase as any).getFieldIndex?.() ?? 0;
+    const currentTeras = scene.arena?.playerTerasUsed ?? 0;
+    const plannedTera = +(scene.currentBattle?.preTurnCommands?.[0]?.command === Command.TERA && fieldIndex > 0);
+    if (currentTeras + plannedTera >= MAX_TERAS_PER_ARENA) {
+      return false;
+    }
+
+    const battle = scene.currentBattle;
+    const wave = battle?.waveIndex ?? 1;
+    const enemies = (scene.getEnemyField?.() ?? []).filter((e: any) => e && !e.isFainted?.());
+    const hasBossEnemy = enemies.some((e: any) => Boolean(e.isBoss?.()));
+    const isImportantFight =
+      battle?.battleType === BattleType.TRAINER
+      || hasBossEnemy
+      || wave % 10 === 0
+      || wave >= 181
+      || mon.hp / Math.max(1, mon.getMaxHp?.() ?? 1) < 0.5;
+    if (!isImportantFight) {
+      return false;
+    }
+
+    const teraType = mon.getTeraType?.() as PokemonType | undefined;
+    if (teraType === undefined) {
+      return false;
+    }
+    // Stellar Tera (incl. Terapagos Stellar Form 700 BST!) is always worth activating in important fights
+    if (teraType === PokemonType.STELLAR) {
+      return true;
+    }
+
+    const pm = mon.getMoveset?.()?.[moveIdx];
+    const mv = pm?.getMove?.();
+    if (mv && mv.category !== MoveCategory.STATUS && (mv.power ?? 0) > 0 && mv.type === teraType) {
+      return true; // 2.0x Tera STAB or new 1.5x STAB!
+    }
+
+    // Defensive Tera: activate if Tera removes a 2x+ weakness to an active enemy's STAB types!
+    const curTypes: PokemonType[] = mon.getTypes?.() ?? [];
+    for (const e of enemies) {
+      for (const eType of e.getTypes?.() ?? []) {
+        let curMult = 1;
+        for (const pt of curTypes) {
+          curMult *= getTypeDamageMultiplier(eType, pt);
+        }
+        const teraMult = getTypeDamageMultiplier(eType, teraType);
+        if (curMult >= 2 && teraMult <= 1) {
+          return true;
+        }
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 export interface ActionExecutionResult {
   executed: boolean;
@@ -42,6 +115,7 @@ export function executeAction(scene: BattleScene, actionId: number): ActionExecu
       const moveIdx = isTarget1 ? actionId - ACTION_RANGES.MOVE_T1_START : actionId - ACTION_RANGES.MOVE_T0_START;
       const preferredTarget = isTarget1 ? BattlerIndex.ENEMY_2 : BattlerIndex.ENEMY;
       const pm = mon?.getMoveset?.()?.[moveIdx];
+      const fightCmd = shouldUseTeraCommand(scene, cmdPhase, mon, moveIdx) ? Command.TERA : Command.FIGHT;
 
       if (pm) {
         const moveTargets = getMoveTargets(mon, pm.moveId);
@@ -49,7 +123,7 @@ export function executeAction(scene: BattleScene, actionId: number): ActionExecu
         const liveTargets = moveTargets.targets.filter(t => Boolean(field[t] && !field[t].isFainted?.()));
         // If single-target move in a double battle, pass explicit LIVE target directly
         if (!moveTargets.multiple && liveTargets.includes(preferredTarget)) {
-          const ok = cmdPhase.handleCommand(Command.FIGHT, moveIdx, MoveUseMode.NORMAL, {
+          const ok = cmdPhase.handleCommand(fightCmd, moveIdx, MoveUseMode.NORMAL, {
             move: pm.moveId,
             targets: [preferredTarget],
             useMode: MoveUseMode.NORMAL,
@@ -61,7 +135,7 @@ export function executeAction(scene: BattleScene, actionId: number): ActionExecu
         // If spread/multi-target move in a double battle (e.g. Bulldoze, Earthquake, Astral Barrage),
         // pass ONLY live/non-empty targets so 2v1 Eternamax never passes an undefined ENEMY_2 slot to MovePhase!
         if (moveTargets.multiple && liveTargets.length > 0) {
-          const ok = cmdPhase.handleCommand(Command.FIGHT, moveIdx, MoveUseMode.NORMAL, {
+          const ok = cmdPhase.handleCommand(fightCmd, moveIdx, MoveUseMode.NORMAL, {
             move: pm.moveId,
             targets: liveTargets,
             useMode: MoveUseMode.NORMAL,
@@ -72,7 +146,7 @@ export function executeAction(scene: BattleScene, actionId: number): ActionExecu
         }
       }
 
-      const ok = cmdPhase.handleCommand(Command.FIGHT, moveIdx);
+      const ok = cmdPhase.handleCommand(fightCmd, moveIdx);
       if (ok) {
         return { executed: true, preferredTarget };
       }
