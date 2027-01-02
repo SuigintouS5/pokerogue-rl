@@ -756,7 +756,8 @@ function getCarryPpNeed(
 
   for (let rank = 0; rank < sorted.length; rank++) {
     const mon = sorted[rank];
-    const isTopCarry = rank < 2;
+    // On final W199 before Eternatus (2v1 Pressure!), check ALL alive teammates so nobody enters W200 near Struggle!
+    const isTopCarry = rank < 2 || wave === 199;
     let lowMoves = 0;
     let emptyMoves = 0;
     let totalDamaging = 0;

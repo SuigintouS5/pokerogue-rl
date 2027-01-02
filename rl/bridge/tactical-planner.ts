@@ -282,13 +282,15 @@ function evaluateWildCatchValue(
   }
 
   const targetTypes = target.getTypes?.() ?? [];
+  const leadTypes = party[0]?.getTypes?.() ?? [];
+  const leadWeakToEternatus = leadTypes.includes(PokemonType.DRAGON) || leadTypes.includes(PokemonType.FIGHTING);
   let synergyTag = "Synergy";
   for (const t of targetTypes) {
     const existing = partyTypeCounts.get(t) ?? 0;
     if (existing === 0) {
       score += 18;
       if (ETERNATUS_RAYQUAZA_COUNTER_TYPES.has(t)) {
-        score += 22; // Fairy/Steel/Ground/Ice are S-tier for Wave 195 Mega Rayquaza & Wave 200 Eternatus!
+        score += leadWeakToEternatus && bst >= 420 ? 36 : 22; // Fairy/Steel/Ground/Ice are S-tier for W195/W200!
         synergyTag = `${PokemonType[t]} Counter`;
       }
     } else if (existing >= 2) {
@@ -296,6 +298,15 @@ function evaluateWildCatchValue(
     } else {
       score -= 8;
     }
+  }
+  // High-value Eternatus Boss DoT utility moves (Leech Seed, Salt Cure, Sappy Seed)
+  const targetHasBossDot = (target.getMoveset?.() ?? []).some(pm => {
+    const mn = String(pm?.getMove?.()?.name ?? "").toLowerCase();
+    return mn === "leech seed" || mn === "salt cure" || mn === "sappy seed";
+  });
+  if (targetHasBossDot) {
+    score += 32;
+    synergyTag = "Boss DoT";
   }
 
   // Check if this wild mon resists types that 2+ of our current party members are weak to

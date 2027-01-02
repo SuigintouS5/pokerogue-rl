@@ -1810,6 +1810,10 @@ function applyMoveEffect(
     attacker.hp = attacker.maxHp;
     attacker.status = StatusEffect.SLEEP;
     attacker.sleepTurns = 2;
+  } else if (n === "pain split") {
+    const avg = Math.floor((attacker.hp + defender.hp) / 2);
+    attacker.hp = Math.min(attacker.maxHp, Math.max(1, avg));
+    defender.hp = Math.min(defender.maxHp, Math.max(1, avg));
   } else if (HEAL_MOVES.has(n)) {
     attacker.hp = Math.min(attacker.maxHp, attacker.hp + attacker.maxHp * 0.5);
   } else if (n === "swords dance") {
@@ -3419,6 +3423,14 @@ function getDoubleSlotActions(
           }
           continue;
         }
+        if (mv.lowerName === "pain split" && target.bossSegments > 1 && target.hp > pMon.hp * 1.35) {
+          actions.push({
+            action: base + mv.index,
+            label: `${mv.name}${tag} [Boss Chunk]`,
+            hint: 120,
+          });
+          continue;
+        }
         if (mv.lowerName === "leech seed" && !target.seeded && !target.types.includes(PokemonType.GRASS)) {
           actions.push({
             action: base + mv.index,
@@ -3861,6 +3873,9 @@ function simulateDoubleTurn(
       }
       const primHpBefore = primary?.hp ?? 0;
       applyDoubleMove(pMon, actor.move, primary, eOpps, ally, next.weather, next.terrain, false);
+      if (actor.move.lowerName === "howl" && ally && ally.hp > 0) {
+        ally.stages[Stat.ATK] = clampStage(ally.stages[Stat.ATK] + 1);
+      }
       applyMoveWeatherTerrain(actor.move, next);
       if (
         actor.move.lowerName === "fake out"
