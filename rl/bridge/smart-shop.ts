@@ -1,6 +1,7 @@
 ﻿import type { BattleScene } from "#app/battle-scene";
 import { speciesDataRegistry } from "#app/global-species-data-registry";
-import { allMoves } from "#data/data-lists";
+import { EvoCondKey } from "#balance/pokemon-evolutions";
+import { allAbilities, allMoves } from "#data/data-lists";
 import { SpeciesFormChangeItemTrigger } from "#data/form-change-triggers";
 import { getNatureStatMultiplier } from "#data/nature";
 import { getTypeDamageMultiplier } from "#data/type";
@@ -93,9 +94,26 @@ function hasWeatherOrTerrainSetter(mon: PlayerPokemon | undefined): boolean {
 }
 
 /**
- * Compute a Pokemon's true Carry BST across ALL of its battle/Mega/Stellar/Complete forms
- * (prevents out-of-battle form-reverted mons like Terapagos 450->700, Palafin 457->650, Wishiwashi 175->620, Zygarde 486->708
- * from being demoted below bench mons in Smart Shop item/PP routing!).
+ * Returns true if `mon` currently has an immediate Friendship-based evolution
+ * (e.g. Cosmog -> Cosmoem @ 43, Riolu -> Lucario, Type: Null -> Silvally, Munchlax, Togepi, Buneary, Golbat, Snom...).
+ */
+function hasPendingFriendshipEvolution(mon: PlayerPokemon | undefined): boolean {
+  const spId = mon?.species?.speciesId;
+  if (spId === undefined) {
+    return false;
+  }
+  try {
+    const evos = speciesDataRegistry.getEvolutions(spId) ?? [];
+    return evos.some((e: any) => e?.condition?.key === EvoCondKey.FRIENDSHIP);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Compute a Pokemon's true Carry BST across its FULL evolution tree AND all battle/Mega/Stellar/Complete forms
+ * (prevents Cosmog 200->680, Magikarp 200->640, Gible 300->700, Terapagos 450->700, Palafin 457->650, Zygarde 486->708
+ * from being demoted below bench mons in Smart Shop item/Rare Candy/PP routing!).
  */
 function getEffectiveCarryBst(mon: PlayerPokemon | undefined): number {
   const sp = mon?.species as any;
@@ -103,12 +121,40 @@ function getEffectiveCarryBst(mon: PlayerPokemon | undefined): number {
     return 300;
   }
   let maxBst: number = sp.baseTotal ?? 300;
-  for (const form of sp.forms ?? []) {
-    if (typeof form?.baseTotal === "number" && form.baseTotal > maxBst) {
-      maxBst = form.baseTotal;
+  let isLegend = Boolean(sp.legendary || sp.subLegendary || sp.mythical);
+  const visited = new Set<number>();
+  const queue: any[] = [sp];
+  if (sp.speciesId !== undefined) {
+    visited.add(sp.speciesId);
+  }
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (typeof cur.baseTotal === "number" && cur.baseTotal > maxBst) {
+      maxBst = cur.baseTotal;
+    }
+    if (cur.legendary || cur.subLegendary || cur.mythical) {
+      isLegend = true;
+    }
+    for (const form of cur.forms ?? []) {
+      if (typeof form?.baseTotal === "number" && form.baseTotal > maxBst) {
+        maxBst = form.baseTotal;
+      }
+    }
+    if (cur.speciesId !== undefined && speciesDataRegistry.hasEvolutions(cur.speciesId)) {
+      for (const evo of speciesDataRegistry.getEvolutions(cur.speciesId) ?? []) {
+        if (evo?.speciesId !== undefined && !visited.has(evo.speciesId)) {
+          visited.add(evo.speciesId);
+          const nextSp = speciesDataRegistry.getSpecies(evo.speciesId);
+          if (nextSp) {
+            queue.push(nextSp);
+          }
+        }
+      }
     }
   }
-  if (sp.legendary || sp.subLegendary || sp.mythical) {
+
+  if (isLegend) {
     maxBst += 60;
   }
   return maxBst;
@@ -166,6 +212,17 @@ export function runAutoItemManagement(scene: BattleScene): void {
   const carry = party[carryIdx];
   if (!carry) {
     return;
+  }
+
+  // If a party member needs Friendship to evolve (e.g. Cosmog -> Cosmoem, Riolu, Type: Null...) and is buried at Slot 2+,
+  // move it to Slot 1 so every Lure Double Battle brings [Slot 0 Sweeper + Slot 1 Friendship Mon] onto the field safely!
+  if (party.length >= 2 && wave < 150) {
+    const friendIdx = party.findIndex(p => p && !p.isFainted() && hasPendingFriendshipEvolution(p));
+    if (friendIdx >= 2) {
+      const tmp = party[1];
+      party[1] = party[friendIdx];
+      party[friendIdx] = tmp;
+    }
   }
 
   const anyOrbSynergy = party.some(p => p && !p.isFainted() && hasStatusOrbSynergy(p));
@@ -1059,32 +1116,44 @@ function scoreRewardItem(
         (PHYSICAL_DUAL_MEGA_STONES.has(fcItem) && !carryIsPhys)
         || (SPECIAL_DUAL_MEGA_STONES.has(fcItem) && carryIsPhys);
 
-      // Universal multi-branch Form-Change check (Calyrex Ice/Shadow, Kyurem Black/White, Charizard X/Y, etc.)
-      if (!mismatchDualForm && !isAdaptiveDualForm && carry.species) {
+      let sidegradeScoreOverride: number | null = null;
+
+      // Universal Form-Change evaluator:
+      // 1) Multi-branch upgrades (Calyrex Ice/Shadow, Kyurem Black/White, Charizard X/Y, etc.)
+      // 2) Same-BST sidegrades (Reveal Glass for Thundurus/Landorus/Tornadus/Enamorus, Origin Orbs, Deoxys, Rotom...)
+      if (!mismatchDualForm && carry.species) {
         try {
           const curKey = carry.getFormKey?.() ?? "";
           const changes = (speciesDataRegistry.getFormChanges(carry.species.speciesId) ?? []).filter(
             fc => fc.preFormKey === curKey && fc.trigger?.hasTriggerType?.(SpeciesFormChangeItemTrigger),
           );
-          if (changes.length >= 2) {
-            const getFormOffense = (evoKey: string): "phys" | "spec" | "mixed" => {
-              const f = (carry.species.forms ?? []).find((fm: any) => fm?.formKey === evoKey);
-              const stats: number[] = f?.baseStats ?? carry.species.baseStats ?? [50, 50, 50, 50, 50, 50];
-              const fAtk = stats[Stat.ATK] ?? 50;
-              const fSpAtk = stats[Stat.SPATK] ?? 50;
-              if (fAtk > fSpAtk * 1.15) {
-                return "phys";
-              }
-              if (fSpAtk > fAtk * 1.15) {
-                return "spec";
-              }
-              return "mixed";
-            };
-            const matchedFc = changes.find(fc => {
-              const trig = fc.findTrigger(SpeciesFormChangeItemTrigger) as SpeciesFormChangeItemTrigger | null;
-              return trig?.item === fcItem;
-            });
-            if (matchedFc) {
+          const matchedFc = changes.find(fc => {
+            const trig = fc.findTrigger(SpeciesFormChangeItemTrigger) as SpeciesFormChangeItemTrigger | null;
+            return trig?.item === fcItem;
+          });
+          if (matchedFc) {
+            const forms: any[] = carry.species.forms ?? [];
+            const curForm = forms.find((fm: any) => fm?.formKey === curKey);
+            const targetForm = forms.find((fm: any) => fm?.formKey === matchedFc.evoFormKey);
+            const curStats: number[] = curForm?.baseStats ?? carry.species.baseStats ?? [50, 50, 50, 50, 50, 50];
+            const targetStats: number[] = targetForm?.baseStats ?? carry.species.baseStats ?? [50, 50, 50, 50, 50, 50];
+            const curBst: number = curForm?.baseTotal ?? carry.species.baseTotal ?? 500;
+            const targetBst: number = targetForm?.baseTotal ?? carry.species.baseTotal ?? 500;
+
+            if (!isAdaptiveDualForm && changes.length >= 2 && targetBst > curBst + 10) {
+              const getFormOffense = (evoKey: string): "phys" | "spec" | "mixed" => {
+                const f = forms.find((fm: any) => fm?.formKey === evoKey);
+                const stats: number[] = f?.baseStats ?? carry.species.baseStats ?? [50, 50, 50, 50, 50, 50];
+                const fAtk = stats[Stat.ATK] ?? 50;
+                const fSpAtk = stats[Stat.SPATK] ?? 50;
+                if (fAtk > fSpAtk * 1.15) {
+                  return "phys";
+                }
+                if (fSpAtk > fAtk * 1.15) {
+                  return "spec";
+                }
+                return "mixed";
+              };
               const targetOff = getFormOffense(matchedFc.evoFormKey);
               const wantedOff = carryIsPhys ? "phys" : "spec";
               const hasBetterBranch = changes.some(
@@ -1092,6 +1161,46 @@ function scoreRewardItem(
               );
               if (targetOff !== "mixed" && targetOff !== wantedOff && hasBetterBranch) {
                 mismatchDualForm = true;
+              }
+            } else if (targetBst <= curBst + 10) {
+              // Same-BST sidegrade (e.g. Reveal Glass: Thundurus/Landorus/Tornadus/Enamorus):
+              // Compare main offensive stat + Speed + Ability value instead of blindly giving +120!
+              const offStat = carryIsPhys ? Stat.ATK : Stat.SPATK;
+              const curAbName = String(carry.getAbility?.()?.name ?? "").toLowerCase();
+              const targetAbId = targetForm?.ability1 ?? targetForm?.ability2 ?? targetForm?.abilityHidden;
+              const targetAbName = targetAbId ? String(allAbilities[targetAbId]?.name ?? "").toLowerCase() : "";
+
+              const abValue = (ab: string): number => {
+                if (ab === "sheer force" || ab === "contrary" || ab === "huge power" || ab === "pure power") {
+                  return 38;
+                }
+                if (
+                  ab === "intimidate"
+                  || ab === "volt absorb"
+                  || ab === "regenerator"
+                  || ab === "adaptability"
+                  || ab === "mold breaker"
+                ) {
+                  return 22;
+                }
+                if (ab === "defiant" && carryIsPhys) {
+                  return 20;
+                }
+                return 0;
+              };
+
+              const curEffOff = (curStats[offStat] ?? 50) * (curAbName === "sheer force" ? 1.25 : 1.0);
+              const targetEffOff = (targetStats[offStat] ?? 50) * (targetAbName === "sheer force" ? 1.25 : 1.0);
+              const curScore = curEffOff * 1.3 + (curStats[Stat.SPD] ?? 50) * 0.9 + abValue(curAbName);
+              const targetScore = targetEffOff * 1.3 + (targetStats[Stat.SPD] ?? 50) * 0.9 + abValue(targetAbName);
+              const delta = targetScore - curScore;
+
+              if (delta >= 8) {
+                sidegradeScoreOverride = 55; // Genuine sidegrade upgrade (e.g. Thundurus Special -> Therian, Landorus Phys -> Therian)
+              } else if (delta <= -8) {
+                sidegradeScoreOverride = -50; // Downgrade (e.g. Enamorus -60 Spd / Landorus Special losing Sheer Force)
+              } else {
+                sidegradeScoreOverride = 5; // Neutral sidegrade
               }
             }
           }
@@ -1104,9 +1213,11 @@ function scoreRewardItem(
         // Mewtwo & Necrozma have adaptive Photon Geyser (+80/+90 BST) -> still take (+85), prefer matching (+120)!
         // Other dual-branch forms (Charizard X/Y, Calyrex Ice/Shadow, Kyurem Black/White) -> wait for matching branch!
         score += isAdaptiveDualForm ? 85 : -120;
-      } else {
+      } else if (sidegradeScoreOverride === null) {
         // S++ Carry Mega Stone / Primal Orb / Max Mushroom / Rusted Sword / Ultra Necrozium Z / Matching Fusion Item!
         score += 120;
+      } else {
+        score += sidegradeScoreOverride;
       }
     } else if (party.some(p => p && !p.isFainted() && p.isFormChangeItemCompatible?.(fcItem))) {
       score += 65;
@@ -1228,6 +1339,8 @@ function scoreRewardItem(
     score += wave >= 160 ? -20 : 20;
   }
 
+  const needsFriendshipEvo = wave < 150 && party.some(p => p && !p.isFainted() && hasPendingFriendshipEvolution(p));
+
   // Map enables Smart Biome Routing (useless at Wave 191+!), Grip Claw steals Boss items/Berries!
   if (typeIdLower === "map" || text.includes("biome_map")) {
     if (wave < 191) {
@@ -1236,7 +1349,7 @@ function scoreRewardItem(
   } else if (text.includes("grip_claw") || text.includes("grip claw")) {
     score += 42;
   } else if ((text.includes("soothe_bell") || text.includes("soothe bell")) && wave < 191) {
-    score += 28;
+    score += needsFriendshipEvo ? 65 : 28;
   }
 
   // Mystical Rock (extends Weather & Terrain duration by +2 turns/stack for its actual holder):
@@ -1262,11 +1375,11 @@ function scoreRewardItem(
     score += carryHasImperfectAcc ? 48 : 28;
   }
 
-  // Level-up candies (critical to stay at Level Cap for Wave 60-200!)
+  // Level-up candies (critical to stay at Level Cap for Wave 60-200, AND +5 Friendship each for Cosmog/Riolu/Type:Null!)
   if (text.includes("rarer_candy") || text.includes("rarer candy")) {
-    score += 52;
+    score += needsFriendshipEvo ? 68 : 52;
   } else if (text.includes("rare_candy") || text.includes("rare candy")) {
-    score += 42;
+    score += needsFriendshipEvo ? 62 : 42;
   }
 
   // Stat-Matched Setup & Strong Offensive TM Scoring (penalize useless/filler Ultra TMs so they never beat Vitamins/Candies!)
@@ -1487,6 +1600,11 @@ function scoreRewardItem(
       score -= 45;
     } else if (activeLureWaves >= 5) {
       score -= 28;
+    } else if (needsFriendshipEvo && wave < 150) {
+      // Fragile Friendship mons (e.g. Cosmog 200 BST) risk fainting (-10 Friendship!) in early Double Battles -> gentler +12 vs +28
+      const friendMon = party.find(p => p && !p.isFainted() && hasPendingFriendshipEvolution(p));
+      const fragileFriend = ((friendMon?.species as any)?.baseTotal ?? 300) <= 250;
+      score += fragileFriend ? 12 : 28;
     } else if (wave >= 165) {
       score -= 35;
     } else if (effectiveCoverage >= 0.7) {
