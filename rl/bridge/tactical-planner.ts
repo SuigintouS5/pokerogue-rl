@@ -40,7 +40,7 @@ const HEAL_MOVES = new Set([
 // True Boss-killer DoTs that work on Wave 200 Eternatus & Steel bosses (Toxic is excluded: Steel/Poison/Eternatus are immune!)
 const BOSS_DOT_MOVES = new Set(["leech seed", "salt cure", "curse", "will-o-wisp"]);
 const DAMAGING_BOSS_DOT_MOVES = new Set(["sappy seed", "salt cure"]);
-const OHKO_MOVES = new Set(["fissure", "sheer cold", "guillotine", "horn drill"]);
+const OHKO_MOVES = new Set(["fissure", "sheer cold", "guillotine", "horn drill", "destiny bond"]);
 
 // Track Slot 0's chosen switch target on the current Double Battle turn so Slot 1 never switches to the same bench slot
 let lastDoubleField0SwitchKey = "";
@@ -1249,7 +1249,9 @@ export function planOptimalAction(
             const targetIsGrass = (target.getTypes?.() ?? []).includes(PokemonType.GRASS);
             const atkStage = actingMon.getStatStage?.(Stat.ATK) ?? 0;
             const spatkStage = actingMon.getStatStage?.(Stat.SPATK) ?? 0;
-            if (HEAL_MOVES.has(lowerName)) {
+            if (lowerName === "destiny bond" && isBoss) {
+              statusScore = -200; // Bosses / Eternamax are immune to Destiny Bond!
+            } else if (HEAL_MOVES.has(lowerName)) {
               statusScore = myHpRatio < 0.45 && totalThreatCurHp < 0.55 ? 85 : -40;
             } else if (
               BOSS_DOT_MOVES.has(lowerName)

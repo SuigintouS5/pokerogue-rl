@@ -321,7 +321,7 @@ const DOUBLE_ENEMY_AOE_MOVES = new Set([
   "overdrive",
 ]);
 
-const DOUBLE_OHKO_MOVES = new Set(["fissure", "sheer cold", "guillotine", "horn drill"]);
+const DOUBLE_OHKO_MOVES = new Set(["fissure", "sheer cold", "guillotine", "horn drill", "destiny bond"]);
 
 const RECHARGE_MOVES = new Set([
   "eternabeam",

@@ -925,6 +925,51 @@ function pickBestUnlockedNature(
   return bestNature;
 }
 
+function pickBestUnlockedFormIndex(scene: BattleScene, dex: any, species: any): number {
+  const forms: any[] = species?.forms ?? [];
+  if (forms.length <= 1) {
+    return 0;
+  }
+  const caughtAttr = parseMaybeBigInt(dex?.caughtAttr);
+  let bestIdx = 0;
+  let bestScore = Number.NEGATIVE_INFINITY;
+
+  for (let i = 0; i < forms.length; i++) {
+    const f = forms[i];
+    if (!f || !f.isStarterSelectable) {
+      continue;
+    }
+    const formBit = scene.gameData?.getFormAttr?.(i) ?? 0n;
+    const unlocked = i === 0 || (formBit !== 0n && (caughtAttr & formBit) !== 0n);
+    if (!unlocked) {
+      continue;
+    }
+    const ab1 = String(allAbilities[f.ability1]?.name ?? "").toLowerCase();
+    const ab2 = String(allAbilities[f.ability2]?.name ?? "").toLowerCase();
+    const abH = String(allAbilities[f.abilityHidden]?.name ?? "").toLowerCase();
+    const hasPowerConstruct = ab1 === "power construct" || ab2 === "power construct" || abH === "power construct";
+    let score = (f.baseTotal ?? species?.baseTotal ?? 300) * 1.0;
+    if (hasPowerConstruct) {
+      score += 250; // Zygarde 50-pc / 10-pc unlocks Complete (708 BST) + Mega Zygarde!
+    }
+    for (const ab of [ab1, ab2, abH]) {
+      if (S_TIER_ABILITIES.has(ab)) {
+        score += 45;
+        break;
+      }
+      if (A_TIER_ABILITIES.has(ab)) {
+        score += 20;
+        break;
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
 function pickBestUnlockedShiny(dex: any): { shiny: boolean; variant: Variant } {
   const caughtAttr = parseMaybeBigInt(dex?.caughtAttr);
   if ((caughtAttr & DexAttr.SHINY) === 0n) {
@@ -1415,12 +1460,13 @@ export function buildStartersFromUnlockedPool(
     const bestAbilityIndex = pickBestUnlockedAbilityIndex(Number(sEntry?.abilityAttr) || 0, species, mergedMoves);
     const bestNature = pickBestUnlockedNature(scene, dex, species, mergedMoves, starterPokemon.nature);
     const bestShiny = pickBestUnlockedShiny(dex);
+    const bestFormIndex = pickBestUnlockedFormIndex(scene, dex, species);
 
     starters.push({
       speciesId: pick.speciesId,
       shiny: bestShiny.shiny,
       variant: bestShiny.variant,
-      formIndex: 0,
+      formIndex: bestFormIndex,
       abilityIndex: bestAbilityIndex,
       nature: bestNature,
       ivs,

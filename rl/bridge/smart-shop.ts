@@ -878,7 +878,11 @@ function getCarryPpNeed(
       if (curPp === 0) {
         emptyMoves++;
         lowMoves++;
-      } else if (curPp / maxPp < 0.35 || (isEndgamePreBoss && isTopCarry && maxPp <= 10 && curPp < maxPp)) {
+      } else if (
+        curPp / maxPp < 0.35
+        || (wave === 199 && curPp / maxPp < 0.75)
+        || (isEndgamePreBoss && isTopCarry && maxPp <= 10 && curPp < maxPp)
+      ) {
         lowMoves++;
       }
       if (isPreBossTopUpWave && rank === 0 && curPp / maxPp < 0.65) {
@@ -2211,8 +2215,8 @@ export function pickSmartShopAction(
     && wave <= 199
     && !needHeal
     && !needRevive
-    && ((wave === 199 && bestScore < 165) || (wave < 199 && bestScore < 130 && money >= 35000));
-  const allowW164Reroll = wave === 164 && bestScore < 115 && money >= 50000;
+    && ((wave === 199 && bestScore < 165) || (wave < 199 && faintedCount === 0 && bestScore < 130 && money >= 45000));
+  const allowW164Reroll = wave === 164 && faintedCount === 0 && bestScore < 115 && money >= 50000;
   const allowEmergencyPpReroll =
     !hasPpRewardOffered
     && ((ppNeed.hasEmptyEmergency && wave >= 80 && money >= 4000)
@@ -2224,8 +2228,10 @@ export function pickSmartShopAction(
       typeof modPhase?.getRerollCost === "function"
         ? modPhase.getRerollCost(Boolean((scene as any).lockModifierTiers))
         : -1;
+    // Reroll cost doubles exponentially per wave (1x -> 2x -> 4x) and resets next wave:
+    // Cap W196-198 at 1 cheap roll/wave (3x total across 3 waves instead of 7x on W196 alone!) to preserve cash for W199!
     const maxEndgameRerolls =
-      wave === 199 ? 10 : ppNeed.hasEmptyEmergency ? 4 : allowW164Reroll || allowEmergencyPpReroll ? 2 : 3;
+      wave === 199 ? 10 : ppNeed.hasEmptyEmergency ? 4 : allowW164Reroll || allowEmergencyPpReroll ? 2 : 1;
     const minCashNeeded =
       wave === 199
         ? rerollCost
