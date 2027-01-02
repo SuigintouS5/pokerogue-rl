@@ -621,14 +621,11 @@ class HeadlessPokeRogueSession {
         const isShopPurchase =
           pick.shopIndex !== undefined
           || (pick.action >= ACTION_RANGES.SHOP_START && pick.action < ACTION_RANGES.REROLL);
+        if (isShopPurchase) {
+          this.shopPurchasesThisWave++;
+        }
         try {
-          const ok = executeSmartShopDecision(scene, pick);
-          if (isShopPurchase && ok) {
-            this.shopPurchasesThisWave++;
-          } else if (isShopPurchase && !ok) {
-            // Purchase rejected (e.g. insufficient cash or ineligible target) -> stop retrying shop items on this wave
-            this.shopPurchasesThisWave = 99;
-          }
+          executeSmartShopDecision(scene, pick);
         } catch {
           activePhase.end();
         }

@@ -527,16 +527,72 @@ function effStat(mon: SimMon, stat: Stat, ignoreStages = false, weather: Weather
   if (stat === Stat.ATK && mon.status !== StatusEffect.NONE && hasAbility(mon, "guts")) {
     v *= 1.5;
   }
+  if ((stat === Stat.ATK || stat === Stat.SPD) && mon.turnCount <= 5 && hasAbility(mon, "slow start")) {
+    v *= 0.5;
+  }
+  if ((stat === Stat.ATK || stat === Stat.SPATK) && mon.hp <= mon.maxHp * 0.5 && hasAbility(mon, "defeatist")) {
+    v *= 0.5;
+  }
   return Math.max(1, v);
 }
 
-function typeEff(atkType: PokemonType, defTypes: PokemonType[]): number {
+const LIQUID_VOICE_SOUND_MOVES = new Set([
+  "hyper voice",
+  "boomburst",
+  "uproar",
+  "round",
+  "echoed voice",
+  "snore",
+  "alluring voice",
+  "disarming voice",
+  "relic song",
+  "sparkling aria",
+  "snarl",
+  "bug buzz",
+  "overdrive",
+  "clanging scales",
+  "torch song",
+  "psychic noise",
+]);
+
+function resolveEffectiveMoveType(attacker: SimMon, move: SimMove): { effType: PokemonType; typeChangeMult: number } {
+  if (hasAbility(attacker, "normalize")) {
+    return { effType: PokemonType.NORMAL, typeChangeMult: 1.2 };
+  }
+  if (move.type === PokemonType.NORMAL) {
+    if (hasAbility(attacker, "pixilate")) {
+      return { effType: PokemonType.FAIRY, typeChangeMult: 1.2 };
+    }
+    if (hasAbility(attacker, "aerilate")) {
+      return { effType: PokemonType.FLYING, typeChangeMult: 1.2 };
+    }
+    if (hasAbility(attacker, "refrigerate")) {
+      return { effType: PokemonType.ICE, typeChangeMult: 1.2 };
+    }
+    if (hasAbility(attacker, "galvanize")) {
+      return { effType: PokemonType.ELECTRIC, typeChangeMult: 1.2 };
+    }
+  }
+  if (hasAbility(attacker, "liquid voice") && LIQUID_VOICE_SOUND_MOVES.has(move.lowerName)) {
+    return { effType: PokemonType.WATER, typeChangeMult: 1.0 };
+  }
+  return { effType: move.type, typeChangeMult: 1.0 };
+}
+
+function typeEff(atkType: PokemonType, defTypes: PokemonType[], bypassGhostImmunity = false): number {
   if (atkType < 0 || atkType >= NUM_REGULAR_TYPES) {
     return 1;
   }
   let mult = 1;
   for (const t of defTypes) {
     if (t >= 0 && t < NUM_REGULAR_TYPES) {
+      if (
+        bypassGhostImmunity
+        && t === PokemonType.GHOST
+        && (atkType === PokemonType.NORMAL || atkType === PokemonType.FIGHTING)
+      ) {
+        continue;
+      }
       mult *= getTypeDamageMultiplier(atkType, t);
     }
   }
@@ -703,14 +759,16 @@ function calcDamage(
     return 0;
   }
   const effWeather = getEffectiveWeather(weather, attacker, defender);
-  const rawEff = typeEff(move.type, defender.types);
-  let eff = abilityTypeMultiplier(move.type, defender, rawEff);
+  const { effType, typeChangeMult } = resolveEffectiveMoveType(attacker, move);
+  const bypassGhostImmunity = hasAbility(attacker, "scrappy") || hasAbility(attacker, "mind's eye");
+  const rawEff = typeEff(effType, defender.types, bypassGhostImmunity);
+  let eff = abilityTypeMultiplier(effType, defender, rawEff);
   // Delta Stream (STRONG_WINDS — Wave 195 Mega Rayquaza!): removes Flying-type weaknesses (Ice/Electric/Rock),
   // unless suppressed by Cloud Nine / Air Lock!
   if (
     effWeather === WeatherType.STRONG_WINDS
     && defender.types.includes(PokemonType.FLYING)
-    && getTypeDamageMultiplier(move.type, PokemonType.FLYING) > 1
+    && getTypeDamageMultiplier(effType, PokemonType.FLYING) > 1
   ) {
     eff /= 2;
   }
@@ -863,14 +921,14 @@ function calcDamage(
     power *= move.lowerName === "population bomb" ? 6 : 3;
   }
 
-  const hasStab = attacker.types.includes(move.type);
+  const hasStab = attacker.types.includes(effType);
   const stab = hasStab ? (hasAbility(attacker, "adaptability") ? 2.0 : 1.5) : 1.0;
-  const wtMult = weatherTerrainMultiplier(move.type, effWeather, terrain, isGrounded(attacker), isGrounded(defender));
+  const wtMult = weatherTerrainMultiplier(effType, effWeather, terrain, isGrounded(attacker), isGrounded(defender));
   if (wtMult <= 0) {
     return 0;
   }
 
-  let specialMult = 1.0;
+  let specialMult = typeChangeMult;
   // Tinted Lens doubles resisted moves
   if (hasAbility(attacker, "tinted lens") && eff < 1.0) {
     specialMult *= 2.0;
@@ -933,7 +991,7 @@ function calcDamage(
   }
 
   const base = (((2 * attacker.level) / 5 + 2) * power * (atk / def)) / 50 + 2;
-  const typeBoostStacks = attacker.typeBoosts[move.type] ?? 0;
+  const typeBoostStacks = attacker.typeBoosts[effType] ?? 0;
   const itemMult = typeBoostStacks > 0 ? 1 + 0.2 * typeBoostStacks : 1.0;
   const accMult = includeAccuracy ? getEffectiveAccuracy(attacker, move, defender, weather) : 1.0;
   // Asymmetric Minimax roll: conservative 0.90x for player attacks, worst-case 1.00x max roll for enemy attacks!

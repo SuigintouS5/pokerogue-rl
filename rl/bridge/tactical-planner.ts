@@ -382,29 +382,89 @@ function estimateMoveDamage(
   if (!move || move.category === MoveCategory.STATUS || (move.power ?? 0) <= 0) {
     return { dmgRaw: 0, ratioCurrentHp: 0, ratioMaxHp: 0, eff: 1, stab: false, acc: 1 };
   }
-  const eff = getEffectiveness(move.type, defender);
+  const ab1 = String(attacker.getAbility?.()?.name ?? "").toLowerCase();
+  const ab2 = (attacker as any)?.hasPassive?.()
+    ? String((attacker as any)?.getPassiveAbility?.()?.name ?? "").toLowerCase()
+    : "";
+  const hasAtkAb = (n: string) => ab1 === n || ab2 === n;
+
+  const lowerMv = String(move.name ?? "").toLowerCase();
+  let effType: PokemonType = move.type;
+  let typeChangeMult = 1.0;
+  if (hasAtkAb("normalize")) {
+    effType = PokemonType.NORMAL;
+    typeChangeMult = 1.2;
+  } else if (move.type === PokemonType.NORMAL) {
+    if (hasAtkAb("pixilate")) {
+      effType = PokemonType.FAIRY;
+      typeChangeMult = 1.2;
+    } else if (hasAtkAb("aerilate")) {
+      effType = PokemonType.FLYING;
+      typeChangeMult = 1.2;
+    } else if (hasAtkAb("refrigerate")) {
+      effType = PokemonType.ICE;
+      typeChangeMult = 1.2;
+    } else if (hasAtkAb("galvanize")) {
+      effType = PokemonType.ELECTRIC;
+      typeChangeMult = 1.2;
+    }
+  } else if (
+    hasAtkAb("liquid voice")
+    && (lowerMv === "hyper voice"
+      || lowerMv === "boomburst"
+      || lowerMv === "uproar"
+      || lowerMv === "round"
+      || lowerMv === "alluring voice"
+      || lowerMv === "disarming voice")
+  ) {
+    effType = PokemonType.WATER;
+  }
+
+  let eff = getEffectiveness(effType, defender);
+  if (
+    eff === 0
+    && (effType === PokemonType.NORMAL || effType === PokemonType.FIGHTING)
+    && (hasAtkAb("scrappy") || hasAtkAb("mind's eye"))
+  ) {
+    // Recompute ignoring Ghost immunity
+    let m = 1;
+    for (const t of defender.getTypes?.() ?? []) {
+      if (t !== PokemonType.GHOST) {
+        m *= getTypeDamageMultiplier(effType, t);
+      }
+    }
+    eff = m;
+  }
   if (eff <= 0) {
     return { dmgRaw: 0, ratioCurrentHp: 0, ratioMaxHp: 0, eff: 0, stab: false, acc: 1 };
   }
 
   const level = attacker.level ?? 5;
   const isPhys = move.category === MoveCategory.PHYSICAL;
-  const atk = getEffectiveStatValue(attacker, isPhys ? Stat.ATK : Stat.SPATK);
+  let atk = getEffectiveStatValue(attacker, isPhys ? Stat.ATK : Stat.SPATK);
+  if (isPhys && (hasAtkAb("huge power") || hasAtkAb("pure power"))) {
+    atk *= 2.0;
+  }
+  const atkMaxHp = Math.max(1, attacker.getMaxHp?.() ?? attacker.stats?.[Stat.HP] ?? 1);
+  if (hasAtkAb("defeatist") && attacker.hp <= atkMaxHp * 0.5) {
+    atk *= 0.5;
+  }
+  if (isPhys && hasAtkAb("slow start") && Number((attacker as any).summonData?.waveTurnCount ?? 1) <= 5) {
+    atk *= 0.5;
+  }
   const def = getEffectiveStatValue(defender, isPhys ? Stat.DEF : Stat.SPDEF);
   const atkTypes = attacker.getTypes?.() ?? [];
-  const stab = atkTypes.includes(move.type);
+  const stab = atkTypes.includes(effType);
 
   // HP-scaled moves (Dragon Energy, Eruption, Water Spout) scale linearly with attacker's remaining HP%
-  const lowerMv = String(move.name ?? "").toLowerCase();
   let effPower = move.power ?? 0;
   if (lowerMv === "dragon energy" || lowerMv === "eruption" || lowerMv === "water spout") {
-    const atkMaxHp = Math.max(1, attacker.getMaxHp?.() ?? attacker.stats?.[Stat.HP] ?? 1);
     effPower = Math.max(1, Math.floor(effPower * (Math.max(0, attacker.hp) / atkMaxHp)));
   }
 
   // Conservative roll (0.90x average-low roll so OHKO calls are reliable, not 50/50 coinflips!)
   const baseDmg = (((2 * level) / 5 + 2) * effPower * (atk / def)) / 50 + 2;
-  const dmgRaw = baseDmg * (stab ? 1.5 : 1.0) * eff * 0.9;
+  const dmgRaw = baseDmg * typeChangeMult * (stab ? 1.5 : 1.0) * eff * 0.9;
 
   const curHp = Math.max(1, defender.hp);
   const maxHp = Math.max(1, defender.getMaxHp?.() ?? defender.stats?.[Stat.HP] ?? 1);
